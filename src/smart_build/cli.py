@@ -6,7 +6,7 @@ import sys
 from . import menuconfig
 from .buildroot_import import import_buildroot_packages, run_buildroot_menuconfig
 from .cache import Cache
-from .config import DEFAULT_MACHINE, load_defconfig, load_workspace_config
+from .config import DEFAULT_MACHINE, load_defconfig, load_workspace_config, use_configuration
 from .configure import configure_target
 from .doctor import host_tools_record, run_doctor, toolchain_manifest_record
 from .domains.qemu import ALLOWED_ROOTFS_IMAGES, run_qemu_smoke
@@ -20,11 +20,12 @@ from .domains.toolchain import (
 from .errors import SmartBuildError
 from .machines import load_machine
 from .manifest import task_manifest_sections, write_manifest
-from .paths import BuildPaths, board_defconfig_path
+from .paths import BuildPaths, board_defconfig_path, canonical_machine_name, project_root
 from .package_metadata import cached_package_metadata
 from .progress import PlanProgress, use_progress
 from .scheduler import Scheduler
 from .tasks import TaskGraph, create_default_plan, tasks_for_target
+from .planner import validate_target
 
 
 def build_parser():
@@ -143,14 +144,14 @@ def _positive_float(value):
 def _selected_machine(args):
     machine = getattr(args, "machine", None)
     if machine is not None:
-        return machine
+        return canonical_machine_name(machine)
     global_machine = getattr(args, "global_machine", None)
     if global_machine is not None:
-        return global_machine
-    workspace_machine = load_workspace_config(".").get("MACHINE")
+        return canonical_machine_name(global_machine)
+    workspace_machine = load_workspace_config(project_root()).get("MACHINE")
     if workspace_machine:
-        return workspace_machine
-    return DEFAULT_MACHINE
+        return canonical_machine_name(workspace_machine)
+    return canonical_machine_name(DEFAULT_MACHINE)
 
 
 def _run_doctor(args):
@@ -164,8 +165,14 @@ def _run_doctor(args):
 
 
 def _run_build(args):
+    validate_target(args.target)
     machine = _selected_machine(args)
     paths = BuildPaths.for_machine(machine)
+    with use_configuration(paths.root, machine):
+        return _run_build_with_context(args, machine, paths)
+
+
+def _run_build_with_context(args, machine, paths):
     progress = PlanProgress(sys.stdout, verbose=args.verbose)
     with cached_package_metadata(), use_progress(progress):
         progress.phase("loading machine")
@@ -213,6 +220,7 @@ def _run_build(args):
         jobs=args.jobs or 1,
         verbose=args.verbose,
         display_path=paths.display_path,
+        output_root=paths.machine_dir,
     ).run()
     toolchain_record = {} if args.target == "devicetree" else (
         toolchain.manifest_record()
@@ -221,7 +229,7 @@ def _run_build(args):
     )
     ordered_tasks = graph.topological_order()
     extra_sections = {"toolchain": toolchain_record}
-    extra_sections.update(task_manifest_sections(ordered_tasks))
+    extra_sections.update(task_manifest_sections(ordered_tasks, results))
     write_manifest(
         paths.manifest_path,
         config={"MACHINE": machine, "TARGET": args.target},
@@ -232,6 +240,7 @@ def _run_build(args):
             if args.target == "devicetree" else _host_tools_record_for_cli(metadata)
         ),
         extra_sections=extra_sections,
+        results=results,
     )
     _print_build_summary(results)
     return 0
@@ -251,7 +260,12 @@ def _run_graph(args):
 
 def _graph_tasks(machine, paths):
     defconfig = board_defconfig_path(paths.root, paths.machine)
-    if defconfig.exists() and load_defconfig(defconfig).get("ROOTFS") == "none":
+    metadata = load_machine(paths.root, machine)
+    if (
+        defconfig.exists()
+        and load_defconfig(defconfig).get("ROOTFS") == "none"
+        and metadata.qemu_profile
+    ):
         return tasks_for_target("qemu-script", machine, paths, resolve_real=False)
     return tasks_for_target("all", machine, paths, resolve_real=False)
 
@@ -299,6 +313,12 @@ def _run_buildroot(args):
 def _run_qemu_smoke(args):
     machine = _selected_machine(args)
     paths = BuildPaths.for_machine(machine)
+    metadata = load_machine(paths.root, machine)
+    if not metadata.qemu_profile:
+        raise SmartBuildError(
+            "CONFIG",
+            f"machine {machine} does not provide QEMU metadata; qemu-smoke is unavailable",
+        )
     log_path = run_qemu_smoke(
         paths,
         timeout_seconds=args.timeout,
@@ -543,8 +563,8 @@ def _confirm_toolchain_install(selection):
 
 def _host_tools_record_for_cli(metadata):
     if metadata is None:
-        return host_tools_record()
-    return host_tools_record(machine=metadata)
+        return host_tools_record(required=False)
+    return host_tools_record(machine=metadata, required=False)
 
 
 def _devicetree_host_tools(metadata):

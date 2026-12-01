@@ -20,9 +20,11 @@ from ..configure import (
     toolchain_configuration_env,
 )
 from ..doctor import resolve_host_tool
+from ..arches import arch_for_target
 from ..errors import SmartBuildError
+from ..engine.atomic import write_json_atomic
 from ..scheduler import Scheduler
-from ..tasks import Task, TaskGraph
+from ..engine.tasks import Task, TaskGraph
 from .rootfs import ROOTFS_MANIFEST
 from .smart_sdk import smart_sdk_dir
 from .toolchain import resolve_toolchain, toolchain_task_fields
@@ -112,7 +114,7 @@ def busybox_fetch_task(paths, downloader=None, md5=BUSYBOX_MD5, url=BUSYBOX_URL,
         domain="busybox",
         action="fetch",
         inputs=[archive] if archive.exists() else [],
-        outputs=[archive],
+        outputs=[paths.stamps_dir / "sources" / "busybox.json"],
         deps=["toolchain:check"],
         workdir=paths.work_dir / "busybox" / "fetch",
         env={"MACHINE": paths.machine},
@@ -161,6 +163,7 @@ def busybox_prepare_task(paths, command_runner=None, md5=BUSYBOX_MD5):
         cache_policy="inputs",
         log_path=paths.logs_dir / "busybox-prepare.log",
         executor=_make_prepare_executor(paths, command_runner, md5),
+        output_policy="exists",  # Compilation mutates this prepared working tree.
         cache_extra={
             "busybox": {
                 "version": BUSYBOX_VERSION,
@@ -375,17 +378,9 @@ def busybox_build_commands(prefix, install, jobs, extra_ldlibs=None):
 def _busybox_target_flags(toolchain, sdk):
     target = str(getattr(toolchain, "target", ""))
     prefix = str(getattr(toolchain, "prefix", ""))
-    if target.startswith("aarch64-"):
-        arch_cflags = "-march=armv8-a"
-        sdk_arch = "aarch64/cortex-a"
-    elif target.startswith("riscv64-"):
-        arch_cflags = ""
-        sdk_arch = "risc-v/rv64gc"
-    elif target == "arm-none-eabi" or target.startswith("arm-"):
-        arch_cflags = "-march=armv7-a -msoft-float"
-        sdk_arch = "arm/cortex-a"
-    else:
-        raise SmartBuildError("BUILD", f"unsupported busybox target architecture: {target}")
+    arch = arch_for_target(target)
+    arch_cflags = arch.busybox_cflags
+    sdk_arch = arch.smart_sdk_arch
 
     rt_thread = sdk / "rt-thread"
     lib_dir = sdk / "lib" / sdk_arch
@@ -421,7 +416,10 @@ def _busybox_target_flags(toolchain, sdk):
 
 
 def _needs_time64_compat(target):
-    return target == "arm-linux-musleabi"
+    try:
+        return arch_for_target(target).time64_compat
+    except SmartBuildError:
+        return False
 
 
 def _time64_compat_outputs(source, toolchain):
@@ -449,7 +447,17 @@ def _image_command(filesystem, rootfs, image):
 
 
 def _mke2fs_command(rootfs, image):
-    return [resolve_host_tool("mke2fs"), "-F", "-t", "ext4", "-d", str(rootfs), str(image)]
+    return [
+        resolve_host_tool("mke2fs"),
+        "-F",
+        "-t",
+        "ext4",
+        "-O",
+        "^64bit,^metadata_csum",
+        "-d",
+        str(rootfs),
+        str(image),
+    ]
 
 
 def verify_busybox_archive(path, expected_md5=BUSYBOX_MD5):
@@ -1015,8 +1023,10 @@ def _update_fetch_manifest(task, archive, url, expected_md5, actual_md5, source)
             "actual_md5": actual_md5,
             "source": source,
             "archive_sha256": path_record(archive).get("sha256"),
+            "archive_content_sha256": path_record(archive).get("content_sha256"),
         }
     )
+    write_json_atomic(task.outputs[0], task.manifest_fields["busybox"])
 
 
 def _normalize_jobs(jobs):

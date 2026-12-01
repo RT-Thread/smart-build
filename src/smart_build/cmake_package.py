@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from .arches import arch_for_toolchain
 from .errors import SmartBuildError
 
 
@@ -211,13 +212,4 @@ def _options(description, value):
 
 
 def _cmake_processor(toolchain):
-    target = str(getattr(toolchain, "target", "")).lower()
-    if "riscv64" in target:
-        return "riscv64"
-    if "aarch64" in target or "arm64" in target:
-        return "aarch64"
-    if "arm" in target:
-        return "arm"
-    raise SmartBuildError(
-        "PACKAGE", f"unsupported CMake target processor: {target or '<empty>'}"
-    )
+    return arch_for_toolchain(toolchain).cmake_processor

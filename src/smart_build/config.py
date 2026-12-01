@@ -1,19 +1,17 @@
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .descriptions import load_description
 from .errors import SmartBuildError
 from .package_metadata import load_all_package_metadata, package_selection_symbol
 from .package_resolver import resolve_package_selection
-from .paths import board_defconfig_path, rootfs_description_path
+from .paths import board_defconfig_path, canonical_machine_name, rootfs_description_path
 
 
 DEFAULT_MACHINE = "qemu-virt-aarch64"
-PACKAGE_CONFIGS = {
-    "PACKAGE_HELLO": "hello",
-    "PACKAGE_ZLIB": "zlib",
-    "PACKAGE_MICROPYTHON": "micropython",
-}
+_active_snapshot = ContextVar("smart_build_configuration_snapshot", default=None)
 ROOTFS_BUILD_MODES = {"static", "dynamic", "mixed"}
 ROOTFS_IMAGE_FORMATS = {"ext4", "fat", "romfs"}
 ROOTFS_IMAGE_SIZES_MB = {1, 4, 8, 16, 32, 64, 128, 256, 512, 1024}
@@ -33,6 +31,32 @@ class RootfsSelection:
     image_format: str | None = None
     image_size_mb: int | None = None
     image_size_mode: str | None = None
+    package_selection: object = None
+
+
+@dataclass
+class ConfigurationSnapshot:
+    root: Path
+    machine: str
+    values: dict
+    selections: dict = field(default_factory=dict)
+
+
+@contextmanager
+def use_configuration(root, machine):
+    root = Path(root).resolve()
+    machine = canonical_machine_name(machine)
+    current = _active_snapshot.get()
+    if current is not None and current.root == root and current.machine == machine:
+        yield current
+        return
+    path = board_defconfig_path(root, machine)
+    snapshot = ConfigurationSnapshot(root, machine, load_machine_config(root, machine) if path.is_file() else {})
+    token = _active_snapshot.set(snapshot)
+    try:
+        yield snapshot
+    finally:
+        _active_snapshot.reset(token)
 
 
 def load_defconfig(path):
@@ -76,14 +100,21 @@ def load_workspace_config(root):
     path = workspace_config_path(root)
     if not path.exists():
         return {}
-    return load_defconfig(path)
+    values = load_defconfig(path)
+    if "MACHINE" in values:
+        values["MACHINE"] = canonical_machine_name(values["MACHINE"])
+    return values
 
 
 def load_machine_config(root, machine):
     root_path = Path(root)
-    values = load_defconfig(board_defconfig_path(root_path, machine))
+    machine_name = canonical_machine_name(machine)
+    snapshot = _active_snapshot.get()
+    if snapshot is not None and snapshot.root == root_path.resolve() and snapshot.machine == machine_name:
+        return dict(snapshot.values)
+    values = load_defconfig(board_defconfig_path(root_path, machine_name))
     workspace_values = load_workspace_config(root_path)
-    if workspace_values.get("MACHINE") == machine:
+    if workspace_values.get("MACHINE") == machine_name:
         values.update(workspace_values)
     return values
 
@@ -102,6 +133,16 @@ def write_workspace_config(root, values):
 
 
 def resolve_rootfs_selection(root, machine):
+    snapshot = _active_snapshot.get()
+    key = (str(Path(root).resolve()), canonical_machine_name(machine))
+    if snapshot is not None and snapshot.root == Path(key[0]) and snapshot.machine == key[1]:
+        if key not in snapshot.selections:
+            snapshot.selections[key] = _resolve_rootfs_selection(root, machine)
+        return snapshot.selections[key]
+    return _resolve_rootfs_selection(root, machine)
+
+
+def _resolve_rootfs_selection(root, machine):
     root_path = Path(root)
     defconfig = board_defconfig_path(root_path, machine)
     values = load_machine_config(root_path, machine)
@@ -144,6 +185,7 @@ def resolve_rootfs_selection(root, machine):
         image_format=image_config["format"],
         image_size_mb=image_config["size_mb"],
         image_size_mode=image_config["size_mode"],
+        package_selection=resolved_packages,
     )
 
 
@@ -183,6 +225,11 @@ def _rootfs_build_mode(values):
     if mode not in ROOTFS_BUILD_MODES:
         raise SmartBuildError("CONFIG", f"unsupported ROOTFS_BUILD_MODE={mode}")
     return mode
+
+
+def resolve_package_build_mode(root, machine):
+    values = load_machine_config(root, machine)
+    return "static" if values.get("ROOTFS") == "basic" else _rootfs_build_mode(values)
 
 
 def _rootfs_profile(root, rootfs, values):
@@ -242,17 +289,10 @@ def _explicit_package_keys(root, values):
 
 
 def _explicit_packages(root, values):
-    packages = [
+    return [
         metadata.name
         for metadata in load_all_package_metadata(root)
         if _is_enabled(values.get(package_selection_symbol(metadata)))
-    ]
-    if packages:
-        return packages
-    return [
-        package
-        for key, package in PACKAGE_CONFIGS.items()
-        if _is_enabled(values.get(key))
     ]
 def _profile_packages(root, rootfs, profile=None):
     description = _rootfs_description(root, rootfs)

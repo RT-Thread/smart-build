@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..cache import path_record
+from ..engine.fingerprints import input_record
 from ..config import DEFAULT_MACHINE, load_machine_config
 from ..errors import SmartBuildError
 from ..machines import Machine, ToolchainRelease, load_machine
@@ -213,28 +214,25 @@ class Toolchain:
         }
 
     def manifest_record(self):
-        checksums = {
-            "gcc": _path_sha256(self.gcc),
-            "gxx": _path_sha256(self.gxx),
-            "libc": _path_sha256(self.libc),
-            "loader": _path_sha256(self.loader),
-            "crt1": _path_sha256(self.crt1),
-            "libgcc_runtime": _path_sha256(self.libgcc_runtime),
-            "libgcc_static": _path_sha256(self.libgcc_static),
-            "libatomic_runtime": _path_sha256(self.libatomic_runtime),
-            "libstdcxx_runtime": _path_sha256(self.libstdcxx_runtime),
+        resources = {
+            "gcc": self.gcc, "gxx": self.gxx, "libc": self.libc, "loader": self.loader,
+            "crt1": self.crt1, "libgcc_runtime": self.libgcc_runtime,
+            "libgcc_static": self.libgcc_static, "libatomic_runtime": self.libatomic_runtime,
+            "libstdcxx_runtime": self.libstdcxx_runtime,
+            **{name: self.bin_dir / f"{self.prefix}{name}" for name in ("ar", "as", "ld", "ranlib", "readelf")},
         }
-        paths = {
-            "gcc": str(self.gcc),
-            "gxx": str(self.gxx),
-            "libc": _path_string(self.libc),
-            "loader": _path_string(self.loader),
-            "crt1": _path_string(self.crt1),
-            "libgcc_runtime": str(self.libgcc_runtime) if self.libgcc_runtime else None,
-            "libgcc_static": str(self.libgcc_static) if self.libgcc_static else None,
-            "libatomic_runtime": str(self.libatomic_runtime) if self.libatomic_runtime else None,
-            "libstdcxx_runtime": str(self.libstdcxx_runtime) if self.libstdcxx_runtime else None,
-        }
+        paths = {name: _path_string(path) for name, path in resources.items()}
+        records = {name: input_record(path) if path is not None else {} for name, path in resources.items()}
+        content_checksums = {}
+        for name, path in resources.items():
+            content = records[name].get("content_sha256")
+            if path is not None and Path(path).is_symlink():
+                referent = _resolve_target_file(path, self.root, self.target)
+                if referent is not None:
+                    records[name]["target_referent"] = input_record(referent)
+                    content = records[name]["target_referent"].get("content_sha256")
+            content_checksums[name] = content
+        checksums = {name: record.get("sha256") for name, record in records.items()}
         fingerprint_payload = {
             "id": self.id,
             "package": self.package,
@@ -246,6 +244,7 @@ class Toolchain:
             "dumpmachine": self.dumpmachine,
             "paths": paths,
             "checksums": checksums,
+            "input_records": records,
         }
         return {
             "id": self.id,
@@ -275,6 +274,7 @@ class Toolchain:
             },
             "paths": paths,
             "checksums": checksums,
+            "content_checksums": content_checksums,
             "fingerprint": _fingerprint(fingerprint_payload),
         }
 
@@ -484,7 +484,6 @@ def _toolchain_candidates(selection, home=None):
     if legacy_root != downloaded_toolchain_root(selection.machine.root, selection.release):
         candidates.append(("downloads", legacy_root))
     return tuple(candidates)
-
 
 def _release_status(selection, home=None):
     for source, root in _toolchain_candidates(selection, home=home):

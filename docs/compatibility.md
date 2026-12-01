@@ -12,9 +12,12 @@ the repository's boards, packages, rootfs descriptions, and launcher layout.
 
 ## Build planning
 
-`build --dry-run` and `graph` use placeholder tasks. Their task identifiers,
-dependencies, and outputs can differ from a real build after toolchain and
-package resolution. Do not consume them as a stable automation API.
+`build --dry-run` and `graph` do not execute tasks or require an installed
+toolchain. Package-target previews resolve the same package dependencies and
+use the selected backend's topology description. Other previews remain
+high-level placeholders, especially rootfs composition. Neither command's text
+output is a stable automation API, and a preview does not validate host tools
+or demonstrate that source trees are buildable.
 
 ## Parallel jobs
 
@@ -38,11 +41,30 @@ until its build implementation demonstrates the resulting artifact change.
 
 ## Cache and manifest
 
-The cache validates input signatures and output existence, but not output
-content on a hit. Clean the machine before release or reproducibility checks.
+The versioned cache validates declared inputs, referenced input symlink content,
+recipe implementations, dependency result metadata, and output fingerprints.
+Output modifications cause a rebuild by default. BusyBox preparation explicitly
+uses existence-only output validation because compilation mutates its working
+tree; this exception does not apply to compiled artifacts. Cache policies marked
+`never` always execute. Old formats are ignored and rebuilt automatically.
+
+Before a retry starts, its previous success record is removed. Successful records
+and manifests are published atomically; failed or incomplete tasks do not publish
+success stamps. Tasks that change their own declared inputs run successfully but
+do not publish a cache record for that invocation. A cache hit restores the original execution metadata, including
+architecture checks. This is not a hermetic-build guarantee: undeclared inputs,
+moving upstream sources, and concurrent builds sharing a BSP remain limitations.
 
 The build manifest uses a `.yaml` filename but contains JSON. It records host
 absolute paths and can be large when task inputs contain directories.
+
+In generic filesystem records, legacy `sha256`, `checksum`, `output_checksums`, and `checksums` fields retain
+their filesystem-fingerprint semantics, which include file mode and type. They
+are not raw file SHA256 values. `content_sha256`, `output_content_checksums`,
+`content_checksums`, and `host_tool_content_checksums` expose raw SHA256 for
+regular files. New consumers should use these explicit content fields. Domain
+sections retain their existing names; other task metadata is stored under
+`extensions[section][task_id]` and cannot overwrite reserved manifest fields.
 
 ## Source revisions
 
@@ -69,3 +91,12 @@ DTB files do not require conversion tools. The custom tree must describe the
 same machine devices, memory, interrupt controller, and console expected by
 the selected RT-Thread BSP. smart-build does not merge arbitrary overlays or
 embed a DTB into the kernel image.
+
+## BusyBox RT-Smart profile
+
+The repository BusyBox configuration is shared by the RT-Smart machines and
+uses the `qemu-virt-riscv64`/K230 capability floor. Linux virtual-console,
+kernel-module, namespace, swap/loop, inotify, hardware-ioctl, and identity
+switching applets are disabled, so their symlinks are absent from the rootfs.
+This is a default configuration boundary; enabling one of these applets again
+requires adding the corresponding kernel capability and runtime validation.

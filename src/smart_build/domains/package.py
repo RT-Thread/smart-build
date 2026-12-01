@@ -3,6 +3,7 @@ import shutil
 import stat
 import subprocess
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from ..cache import Cache
@@ -21,7 +22,7 @@ from ..cmake_package import (
     parse_readelf_linkage,
     select_cmake_outputs,
 )
-from ..config import resolve_rootfs_selection
+from ..config import load_machine_config, resolve_package_build_mode, resolve_rootfs_selection
 from ..configure import (
     ConfigurationResult,
     configuration_spec_from_mapping,
@@ -30,6 +31,7 @@ from ..configure import (
     toolchain_configuration_env,
     validate_configuration_mapping,
 )
+from ..arches import arch_env
 from ..descriptions import load_description
 from ..doctor import resolve_host_tool
 from ..errors import SmartBuildError
@@ -39,9 +41,27 @@ from ..package_metadata import (
     package_description_path,
 )
 from ..paths import board_defconfig_path, validate_safe_name
+from ..package_resolver import current_package_selection, resolve_package_selection
+from ..package_backends import (
+    PACKAGE_BACKENDS, PackageBuildContext, package_backend_name, register_package_backend,
+)
 from ..scheduler import Scheduler
-from ..tasks import Task, TaskGraph
+from ..engine.tasks import Task, TaskGraph
 from .package_sources import package_source_config, package_source_task
+from .package_preview import describe_package_tasks
+from .binary_checks import (
+    binary_artifact_kind as _binary_artifact_kind,
+    expected_readelf_machine as _expected_readelf_machine,
+    first_archive_member as _first_archive_member,
+    inspection_env as _inspection_env,
+    machine_matches as _machine_matches,
+    readelf_machine as _readelf_machine,
+    tool_path as _tool_path,
+    verify_architecture as _verify_architecture,
+    verify_binary_architecture as _verify_binary_architecture,
+    verify_library_output_architecture as _verify_library_output_architecture,
+    verify_static_archive_architecture as _verify_static_archive_architecture,
+)
 from .toolchain import resolve_toolchain, toolchain_task_fields
 
 
@@ -77,46 +97,33 @@ def package_task(
     command_runner=None,
     env_packages=None,
     prefix_package_names=None,
+    preview=False,
 ):
     name = validate_safe_name(package_name, "package")
     description = _load_package_description(paths, name)
     package_type = description.data.get("type")
     if package_type not in {"library", "executable"}:
         raise SmartBuildError("PACKAGE", f"{description.path}: package type must be library or executable")
-    build = description.data.get("build")
-    if isinstance(build, dict) and "ament_cmake" in build:
-        source_task = package_source_task(paths, name, description)
-        return _with_source_task(
-            source_task,
-            _ament_package_task(
-                paths,
-                name,
-                description,
-                toolchain=toolchain,
-                command_runner=command_runner,
-                prefix_package_names=prefix_package_names,
-            ),
-        )
-    if isinstance(build, dict) and "rtthread_scons" in build:
-        from .rtthread_scons_package import rtthread_scons_package_task
-
-        metadata = normalize_package_metadata(description)
-        return rtthread_scons_package_task(
-            paths,
-            name,
-            description,
-            metadata,
-            _selected_package(paths, name, description),
-            toolchain=toolchain,
-            command_runner=command_runner,
-            env_packages=env_packages,
-        )
-    source_task = package_source_task(paths, name, description)
-    if package_type == "executable":
-        tasks = _executable_package_tasks(paths, name, description, toolchain=toolchain, command_runner=command_runner)
-        return _with_source_task(source_task, tasks)
-    task = _library_package_task(paths, name, description, toolchain=toolchain, command_runner=command_runner)
-    return _with_source_task(source_task, task)
+    backend_name = package_backend_name(description)
+    backend = PACKAGE_BACKENDS[backend_name]
+    if package_type == "library" and backend_name == "cmake":
+        raise SmartBuildError("PACKAGE", f"{description.path}: cmake backend supports executable packages only")
+    context = PackageBuildContext(
+        paths, name, description, _selected_package(paths, name, description),
+        toolchain, command_runner, env_packages, tuple(prefix_package_names or ()),
+    )
+    provider = backend.describe_tasks if preview else backend.create_tasks
+    result = provider(context)
+    tasks = result if isinstance(result, list) else [result]
+    if not all(isinstance(task, Task) for task in tasks):
+        raise SmartBuildError("PACKAGE", f"{description.path}: backend must return Task or list[Task]")
+    helper_dir = Path(__file__).resolve().parents[1]
+    implementations = (
+        Path(__file__).with_name("binary_checks.py"), helper_dir / "cmake_package.py",
+        helper_dir / "ament_package.py", helper_dir / "configure.py", helper_dir / "rtthread_scons.py",
+    )
+    tasks = [replace(task, implementation_inputs=(*task.implementation_inputs, *implementations)) for task in tasks]
+    return tasks if isinstance(result, list) else tasks[0]
 
 
 def package_configuration(
@@ -1044,7 +1051,13 @@ def _ament_package_task(
             resolved_toolchain,
             command_runner,
         ),
-        manifest_fields=manifest_fields,
+        cache_extra={
+            **fields["cache_extra"],
+            "package": deepcopy(manifest_fields),
+            "build": description.data.get("build"),
+            "prefix_packages": list(prefix_package_names or _package_depend_names(description)),
+        },
+        manifest_fields={**fields["manifest_fields"], **manifest_fields},
     )
 
 
@@ -1423,7 +1436,7 @@ def _load_library_description(paths, name):
 def _effective_package_build_mode(paths):
     if not board_defconfig_path(paths.root, paths.machine).is_file():
         return "mixed"
-    return resolve_rootfs_selection(paths.root, paths.machine).build_mode or "mixed"
+    return resolve_package_build_mode(paths.root, paths.machine)
 
 
 def _load_package_description(paths, name):
@@ -1436,14 +1449,12 @@ def _load_package_description(paths, name):
 
 
 def _selected_package(paths, name, description):
-    try:
-        selection = resolve_rootfs_selection(paths.root, paths.machine)
-    except SmartBuildError:
+    selection = current_package_selection()
+    if selection is not None and name in selection.by_name:
+        return selection.by_name[name]
+    if not board_defconfig_path(paths.root, paths.machine).is_file():
         return _default_selected_package(name, description)
-    for package in selection.selected_packages:
-        if package.name == name:
-            return package
-    return _default_selected_package(name, description)
+    return resolve_package_selection(paths.root, [name], load_machine_config(paths.root, paths.machine)).by_name[name]
 
 
 def _default_selected_package(name, description):
@@ -1801,7 +1812,16 @@ def _build_commands(toolchain, source_dir, workdir, sources, static_library, sha
             ]
         )
     commands.append([str(_tool_path(toolchain, "ar")), "rcs", str(workdir / static_library), *[str(workdir / obj) for obj in objects]])
-    commands.append([str(toolchain.gcc), "-shared", "-o", str(workdir / shared_library), *[str(workdir / obj) for obj in objects]])
+    commands.append(
+        [
+            str(toolchain.gcc),
+            "-shared",
+            f"-Wl,-soname,{shared_library}",
+            "-o",
+            str(workdir / shared_library),
+            *[str(workdir / obj) for obj in objects],
+        ]
+    )
     return commands
 
 
@@ -2153,6 +2173,7 @@ def _sbuild_env(task_env, name, source_dir, workdir, staged_dir, staging_root, t
             "SMART_BUILD_TOOLCHAIN_ROOT": str(toolchain.root),
             "SMART_BUILD_TOOLCHAIN_BIN": str(toolchain.bin_dir),
             "SMART_BUILD_CROSS_COMPILE": str(toolchain.prefix),
+            **arch_env(toolchain),
             "CC": str(toolchain.gcc),
             "CXX": str(getattr(toolchain, "gxx", _tool_path(toolchain, "g++"))),
             "LD": str(_tool_path(toolchain, "ld")),
@@ -2166,175 +2187,6 @@ def _sbuild_env(task_env, name, source_dir, workdir, staged_dir, staging_root, t
         }
     )
     return env
-
-
-def _verify_architecture(toolchain, library, runner, workdir, env, log):
-    tool = _tool_path(toolchain, "readelf")
-    expected = _expected_readelf_machine(toolchain)
-    if not tool.is_file():
-        reason = f"{tool} not found"
-        log.write(f"architecture check skipped: {reason}\n")
-        return {
-            "status": "skipped",
-            "tool": str(tool),
-            "library": str(library),
-            "expected_machine": expected["display"],
-            "reason": reason,
-        }
-    command = [str(tool), "-h", str(library)]
-    completed = runner(command, cwd=workdir, env=_inspection_env(env))
-    _write_completed_command(log, command, workdir, completed)
-    if completed.returncode != 0:
-        raise SmartBuildError(
-            "BUILD",
-            f"architecture check failed: command={' '.join(command)} exit code {completed.returncode} log={log.name}",
-        )
-    actual = _readelf_machine(completed.stdout)
-    if not _machine_matches(actual, expected["accepted"]):
-        raise SmartBuildError(
-            "BUILD",
-            "architecture check failed for {library}: expected {expected}, got {actual}".format(
-                library=library,
-                expected=expected["display"],
-                actual=actual or "<unknown>",
-            ),
-        )
-    return {
-        "status": "verified",
-        "tool": str(tool),
-        "library": str(library),
-        "expected_machine": expected["display"],
-        "actual_machine": actual,
-    }
-
-
-def _verify_library_output_architecture(toolchain, library, runner, workdir, env, log):
-    library = Path(library)
-    if library.name.endswith(".a"):
-        return _verify_static_archive_architecture(toolchain, library, runner, workdir, env, log)
-    return _verify_architecture(toolchain, library, runner, workdir, env, log)
-
-
-def _verify_static_archive_architecture(toolchain, archive, runner, workdir, env, log):
-    ar_tool = _tool_path(toolchain, "ar")
-    readelf_tool = _tool_path(toolchain, "readelf")
-    expected = _expected_readelf_machine(toolchain)
-    if not ar_tool.is_file() or not readelf_tool.is_file():
-        missing = [str(tool) for tool in (ar_tool, readelf_tool) if not tool.is_file()]
-        reason = "missing tools: " + ", ".join(missing)
-        log.write(f"architecture check skipped: {reason}\n")
-        return {
-            "status": "skipped",
-            "tool": str(readelf_tool),
-            "archive_tool": str(ar_tool),
-            "library": str(archive),
-            "expected_machine": expected["display"],
-            "reason": reason,
-        }
-    command = [str(ar_tool), "t", str(archive)]
-    completed = runner(command, cwd=workdir, env=env)
-    _write_completed_command(log, command, workdir, completed)
-    if completed.returncode != 0:
-        raise SmartBuildError(
-            "BUILD",
-            f"architecture check failed: command={' '.join(command)} exit code {completed.returncode} log={log.name}",
-        )
-    first_member = _first_archive_member(completed.stdout)
-    if not first_member:
-        raise SmartBuildError("BUILD", f"architecture check failed for {archive}: archive has no members")
-    extract_dir = Path(workdir) / ".smart-build-archive-check"
-    if extract_dir.exists():
-        shutil.rmtree(extract_dir)
-    extract_dir.mkdir(parents=True)
-    command = [str(ar_tool), "x", str(archive), first_member]
-    completed = runner(command, cwd=extract_dir, env=env)
-    _write_completed_command(log, command, extract_dir, completed)
-    if completed.returncode != 0:
-        raise SmartBuildError(
-            "BUILD",
-            f"architecture check failed: command={' '.join(command)} exit code {completed.returncode} log={log.name}",
-        )
-    extracted = extract_dir / first_member
-    if not extracted.is_file():
-        raise SmartBuildError("BUILD", f"architecture check failed for {archive}: failed to extract {first_member}")
-    command = [str(readelf_tool), "-h", str(extracted)]
-    completed = runner(command, cwd=workdir, env=_inspection_env(env))
-    _write_completed_command(log, command, workdir, completed)
-    if completed.returncode != 0:
-        raise SmartBuildError(
-            "BUILD",
-            f"architecture check failed: command={' '.join(command)} exit code {completed.returncode} log={log.name}",
-        )
-    actual = _readelf_machine(completed.stdout)
-    if not _machine_matches(actual, expected["accepted"]):
-        raise SmartBuildError(
-            "BUILD",
-            "architecture check failed for {library}: expected {expected}, got {actual}".format(
-                library=archive,
-                expected=expected["display"],
-                actual=actual or "<unknown>",
-            ),
-        )
-    return {
-        "status": "verified",
-        "tool": str(readelf_tool),
-        "archive_tool": str(ar_tool),
-        "library": str(archive),
-        "member": first_member,
-        "expected_machine": expected["display"],
-        "actual_machine": actual,
-    }
-
-
-def _verify_binary_architecture(toolchain, binary, runner, workdir, env, log):
-    tool = _tool_path(toolchain, "readelf")
-    expected = _expected_readelf_machine(toolchain)
-    artifact_kind = _binary_artifact_kind(binary)
-    if artifact_kind != "elf":
-        reason = f"{binary} is not an ELF executable"
-        log.write(f"architecture check skipped: {reason}\n")
-        return {
-            "status": "skipped",
-            "tool": str(tool),
-            "binary": str(binary),
-            "expected_machine": expected["display"],
-            "reason": reason,
-        }
-    if not tool.is_file():
-        reason = f"{tool} not found"
-        log.write(f"architecture check skipped: {reason}\n")
-        return {
-            "status": "skipped",
-            "tool": str(tool),
-            "binary": str(binary),
-            "expected_machine": expected["display"],
-            "reason": reason,
-        }
-    command = [str(tool), "-h", str(binary)]
-    completed = runner(command, cwd=workdir, env=_inspection_env(env))
-    _write_completed_command(log, command, workdir, completed)
-    if completed.returncode != 0:
-        raise SmartBuildError(
-            "BUILD",
-            f"architecture check failed: command={' '.join(command)} exit code {completed.returncode} log={log.name}",
-        )
-    actual = _readelf_machine(completed.stdout)
-    if not _machine_matches(actual, expected["accepted"]):
-        raise SmartBuildError(
-            "BUILD",
-            "architecture check failed for {binary}: expected {expected}, got {actual}".format(
-                binary=binary,
-                expected=expected["display"],
-                actual=actual or "<unknown>",
-            ),
-        )
-    return {
-        "status": "verified",
-        "tool": str(tool),
-        "binary": str(binary),
-        "expected_machine": expected["display"],
-        "actual_machine": actual,
-    }
 
 
 def _verify_ament_install_architectures(toolchain, install_files, runner, workdir, env, log):
@@ -2357,19 +2209,6 @@ def _verify_ament_install_architectures(toolchain, install_files, runner, workdi
         "artifact_count": len(checks),
         "checks": checks,
     }
-
-
-def _binary_artifact_kind(path):
-    try:
-        with Path(path).open("rb") as stream:
-            magic = stream.read(8)
-    except OSError as exc:
-        raise SmartBuildError("BUILD", f"failed to inspect installed file {path}: {exc}") from exc
-    if magic.startswith(b"\x7fELF"):
-        return "elf"
-    if magic in (b"!<arch>\n", b"!<thin>\n"):
-        return "archive"
-    return None
 
 
 def _verify_cmake_output(
@@ -2418,51 +2257,6 @@ def _verify_cmake_output(
     }
 
 
-def _readelf_machine(output):
-    for line in str(output).splitlines():
-        if "Machine:" in line:
-            return line.split("Machine:", 1)[1].strip()
-        if ":" in line:
-            label, value = line.split(":", 1)
-            if "架构" in label:
-                return value.strip()
-    return ""
-
-
-def _first_archive_member(output):
-    for line in str(output).splitlines():
-        name = line.strip()
-        if name:
-            return name
-    return None
-
-
-def _expected_readelf_machine(toolchain):
-    target = str(getattr(toolchain, "target", ""))
-    if target.startswith("aarch64-"):
-        return {"display": "AArch64", "accepted": ("aarch64",)}
-    if target.startswith("riscv64-"):
-        return {"display": "RISC-V", "accepted": ("risc-v", "riscv")}
-    if target == "arm-none-eabi" or target.startswith("arm-"):
-        return {"display": "ARM", "accepted": ("arm",)}
-    raise SmartBuildError("BUILD", f"unsupported package target architecture: {target}")
-
-
-def _machine_matches(actual, accepted):
-    normalized = str(actual).strip().lower()
-    return any(token in normalized for token in accepted)
-
-
-def _tool_path(toolchain, tool):
-    return Path(toolchain.bin_dir) / f"{toolchain.prefix}{tool}"
-
-
-def _inspection_env(env):
-    result = dict(env)
-    result.update({"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C"})
-    return result
-
-
 def _compile_env(task_env):
     env = os.environ.copy()
     env.update({key: str(value) for key, value in task_env.items()})
@@ -2496,3 +2290,36 @@ def _write_completed_command(log, command, cwd, completed):
             log.write("\n")
     log.write(f"summary: command exit={completed.returncode}\n")
     log.write(f"exit: {completed.returncode}\n")
+
+
+def _native_backend(context):
+    factory = _library_package_task if context.description.data["type"] == "library" else _executable_package_tasks
+    tasks = factory(context.paths, context.name, context.description,
+                    toolchain=context.toolchain, command_runner=context.command_runner)
+    return _with_source_task(package_source_task(context.paths, context.name, context.description), tasks)
+
+
+def _ament_backend(context):
+    task = _ament_package_task(
+        context.paths, context.name, context.description, toolchain=context.toolchain,
+        command_runner=context.command_runner, prefix_package_names=context.prefix_package_names,
+    )
+    return _with_source_task(package_source_task(context.paths, context.name, context.description), task)
+
+
+def _rtthread_scons_backend(context):
+    from .rtthread_scons_package import rtthread_scons_package_task
+
+    return rtthread_scons_package_task(
+        context.paths, context.name, context.description,
+        normalize_package_metadata(context.description), context.selected,
+        toolchain=context.toolchain, command_runner=context.command_runner,
+        env_packages=context.env_packages,
+    )
+
+
+register_package_backend("native", _native_backend, describe_package_tasks)
+register_package_backend("python", _native_backend, describe_package_tasks)
+register_package_backend("cmake", _native_backend, describe_package_tasks)
+register_package_backend("ament_cmake", _ament_backend, describe_package_tasks)
+register_package_backend("rtthread_scons", _rtthread_scons_backend, describe_package_tasks)

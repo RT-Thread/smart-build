@@ -8,7 +8,7 @@ from .errors import SmartBuildError
 
 SUPPORTED_SCHEMA_VERSION = 1
 REQUIRED_FIELDS = ("schema_version", "kind", "name", "version")
-SUPPORTED_KINDS = frozenset(("board", "component", "package", "rootfs", "image"))
+SUPPORTED_KINDS = frozenset(("board", "chip", "component", "image", "package", "rootfs", "toolchain"))
 
 
 @dataclass(frozen=True)

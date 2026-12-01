@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from ..errors import SmartBuildError
-from ..tasks import Task
+from ..engine.tasks import Task
 
 
 RT_THREAD_TASK_ID = "source:rt-thread"
