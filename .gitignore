@@ -11,3 +11,4 @@ __pycache__/
 /reports/
 /rt-thread
 /.worktrees/
+/tests/runtime/node_modules/

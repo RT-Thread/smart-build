@@ -1,0 +1,8 @@
+{
+  "name": "smart-build-terminal-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@xterm/headless": "6.0.0"
+  }
+}

@@ -23,6 +23,9 @@
 检查所选机器需要的宿主机工具、QEMU、RT-Thread BSP、env sdk 工具链和可写
 构建路径。
 
+只有声明 QEMU profile 的机器才会检查 QEMU。`k230` 等物理
+板卡不会执行这项检查。
+
 ## 工具链
 
 ```sh
@@ -108,6 +111,17 @@ ownership 映射保存在 `packages/.imports/buildroot-ownership.yaml`。
 | `package:<name>` | 单个软件包及其解析出的依赖 |
 | `qemu-script` | QEMU 启动脚本 |
 | `devicetree` | 配置的自定义 DTB 或 QEMU 生成的 DTB |
+| `sdcard` | 为声明了 `sdcard_image` 布局的板卡生成可烧录 SD 卡镜像 |
+
+对于 `k230`，`all` 会构建通用内核和所选 rootfs，校验
+`boards/k230/firmware/` 下的 SPL、U-Boot、环境区和 OpenSBI 组件，然后由内置
+K230 镜像后端打包为
+`images/k230-sdcard.img`（以及 `.img.gz`、`.sha256` 和
+`.manifest.txt`）。不需要 K230 SDK 检出目录、SDK 脚本或额外下载固件。ext4 rootfs
+会放入第一个 MBR 分区，由 RT-Thread 注册为 `sd0p0`，并由
+K230D 内核挂载到 `/`，详见
+[配置](configuration_zh.md)。该板卡没有 QEMU profile，因此不支持 `qemu-script`
+和 `qemu-smoke`。
 
 在任何构建任务开始前，`build` 会分析所选机器、工具链、软件包和任务图。交互
 式终端会在扫描软件包元数据和创建软件包任务时显示实时的 `plan:` 进度条。重
@@ -123,6 +137,13 @@ ownership 映射保存在 `packages/.imports/buildroot-ownership.yaml`。
 编译使用 `scons --verbose`，显示完整的编译器和链接器命令。`--jobs` 目前只在
 部分构建流水线中生效。`--dry-run` 使用占位任务，不能将其视为真实任务图的
 精确表示。
+
+软件包目标预览包含解析后的依赖和后端任务拓扑。单独构建 `app:<name>` 或
+`package:<name>` 不会规划无关内核；软件包后端仍可显式依赖 RT-Thread 源码。
+显式构建 host-only 软件包时只生成其 host 产物，不组装 IPKG。
+缺失或有歧义的软件包依赖在规划阶段报错。Manifest 的宿主机工具收集只用于记录，
+不要求无关工具齐全；`doctor` 仍执行完整环境检查。缓存校验、结果元数据恢复和
+校验字段的说明见[兼容性说明](compatibility_zh.md)。
 
 内核构建包含 `kernel:packages:update` 任务。该任务会在 `kernel:build` 前，
 从所选 BSP 运行 `~/.env/tools/scripts/pkgs --force-update`。它会在 warning
@@ -168,6 +189,29 @@ virt 机器默认使用 QEMU 自动生成的 DTB。板卡可以在 `board.yaml` 
 `devicetree dump` 会导出实际 QEMU virt 机器使用的设备树。转换命令只写入所选
 机器的 `images/` 目录，日志位于 `build/<machine>/logs/`。自动设备树运行不需要
 `dtc`，但 DTS 编译和 DTB 反编译需要安装 `dtc`。
+
+构建包含 `tmux`、`mc` 和 `quickjs` 的 RISC-V rootfs 后，安装宿主机 `pexpect` 依赖，
+再运行外部软件包测试：
+
+```sh
+python -m pip install pexpect
+python tests/qemu/package_smoke.py --machine qemu-virt-riscv64
+python tests/qemu/package_smoke.py --list
+python tests/qemu/package_smoke.py --package mc
+python tests/qemu/package_smoke.py --package busybox --package quickjs
+python tests/qemu/package_smoke.py --case mc/editor-save-and-reopen
+```
+
+共用的 QEMU 串口驱动位于 `tests/qemu/package_smoke.py`，运行时用例位于
+`busybox`、`tmux`、`mc` 和 `quickjs` 各自的 `packages/<package>/tests/runtime.py`，
+其中 mc 包含 mcedit。`--package` 和 `--case` 均可重复指定。测试校验命令退出码、
+BusyBox shell/文件/管道操作和挂载、tmux 会话/窗口/pane 输入输出和 detach、
+mc 文件管理界面、mcedit 文件保存与重新打开，以及 QuickJS 表达式、JSON、BigInt、
+Promise、模块、文件读写和异常退出码。运行前需要
+`build/<machine>/images/rootfs.img` 和已生成的 QEMU
+启动脚本。完整串口日志默认写入 `build/<machine>/logs/package-smoke.log`，
+可用 `--log PATH` 指定其他位置。每次运行启动 rootfs 的临时副本，并在 QEMU
+退出后删除副本，不改变原始构建镜像。
 
 ## 清理
 

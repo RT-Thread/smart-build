@@ -17,6 +17,7 @@ toolchains, and the RT-Thread source tree are kept outside version control.
 | `qemu-virt-aarch64` | AArch64 | `qemu-virt64-aarch64` | `virt-aarch64` |
 | `qemu-virt-riscv64` | RISC-V 64 | `qemu-virt64-riscv` | `virt-riscv64` |
 | `qemu-vexpress-a9` | Arm | `qemu-vexpress-a9` | `vexpress-a9` |
+| `k230` | RISC-V 64 | `k230` | physical board |
 
 The AArch64 and RISC-V virt boards enable the device model and OFW by default,
 using the device tree supplied by QEMU rather than a built-in DTB.
@@ -30,12 +31,18 @@ appear in the configuration interface but are not yet buildable.
 - A compatible toolchain from Env SDK, a configured `TOOLCHAIN_PATH`, or the
   repository's `downloads/toolchains/` cache. Missing downloadable versions can
   be installed with `smart-build toolchain install`.
+- The K230D board uses the Env SDK `riscv64-linux-musleabi-gcc-latest`
+  toolchain, or a custom `TOOLCHAIN_PATH`.
+- The K230 board keeps its verified boot components under `boards/k230/firmware/`;
+  the SD-card image stage does not require a K230 SDK checkout, vendor scripts,
+  or a separate firmware download.
 - RT-Thread Env package scripts under `~/.env/tools/scripts` and a package
   index under `~/.env/packages/packages`.
 - An RT-Thread source tree available as the repository-root `rt-thread` path,
   usually as a symbolic link.
 - Host build tools reported by `smart-build doctor`.
-- The QEMU system binary declared by the selected board for smoke tests.
+- The QEMU system binary declared by the selected board for smoke tests, when
+  the board provides a QEMU profile.
 
 Install the Python package in editable mode:
 
@@ -58,7 +65,55 @@ To select a machine without changing the workspace configuration:
 ```sh
 ./smart-build --machine qemu-virt-riscv64 doctor
 ./smart-build build kernel --machine qemu-virt-riscv64
+./smart-build --machine k230 doctor
+./smart-build build kernel --machine k230
+./smart-build build all --machine k230
 ```
+
+For a standalone K230 QEMU boot attempt using `~/qemu-k230`, run
+`./scripts/run-k230-qemu.sh` after building the K230 kernel and rootfs.
+`QEMU_K230_DIR` can point to another installation. This launcher is separate
+from `qemu-smoke`. The current K230 QEMU model has no SDHCI controller, so
+passing the ext4 image with `-initrd` does not make the kernel's `sd0p0`
+rootfs available. The K230D firmware also uses a physical load address that
+differs from QEMU's direct-boot address; see the
+[board guide](docs/boards/supported-boards.md) for the observed boot limit.
+
+With a RISC-V rootfs profile that selects tmux, run
+`build/qemu-virt-riscv64/run_qemu_nographic.sh rootfs.img` and enter `tmux`
+at the `/ #` prompt to check the interactive pane. `qemu-smoke` checks boot,
+but does not exercise tmux.
+The tmux build enables its `pipe2` workaround only for target musl 1.2.5 and
+earlier; musl 1.2.6 and later use the libc implementation.
+Normal tmux sessions do not create debug log files; use `tmux -v` to request them.
+After building a RISC-V rootfs with tmux, mc, and QuickJS, run the external
+package runtime checks with `python tests/qemu/package_smoke.py`. They cover
+BusyBox shell/file operations, tmux sessions and panes, mc navigation, mcedit
+saving, and QuickJS scripts/modules. Checks use a disposable rootfs copy; see the
+[command reference](docs/commands.md) for case selection and prerequisites.
+
+For the K230 board, `build all` combines the board-owned SPL, U-Boot,
+environment, and OpenSBI components with the common kernel and rootfs
+using the in-tree K230 image backend into
+`build/k230/images/k230-sdcard.img`. The board defconfig selects the `basic`
+BusyBox rootfs and builds no additional application packages by default; switch
+it to `full` or `minimal` when packages such as mc or tmux are needed. Set
+no K230-specific menuconfig value. The image is a whole-device image and
+must be written to the whole TF/SD device. Its configured rootfs is an
+ext4 partition at 16 MiB; the K230D kernel enables lwext4 and mounts `sd0p0`
+at `/`. Dynamic or mixed rootfs builds also install the matching soft-float
+musl loader, libc, GCC runtime libraries, and all declared package `.so`
+variants into the rootfs. The kernel enables procfs and AF_UNIX local sockets for RT-Thread Smart
+POSIX IPC, so `/proc` is mounted during filesystem initialization and BusyBox
+`mount` can report the mount table. BusyBox `rcS` owns the `/dev/shm` tmpfs mount.
+When lwIP and netdev are enabled, RT-Thread Smart also enables the common IPv4
+loopback interface `lo` through `RT_LWIP_USING_LOOPBACK`; this provides local
+`127.0.0.1` networking but does not provide external Ethernet connectivity.
+The K230D time CSR runs at 25 MHz and the kernel uses a 1 kHz OS tick. Kernel
+MSH remains enabled, so its normal interactive `tshell` startup may print
+`msh />`. This is the RT-Thread kernel shell prompt, not a rootfs mount or
+network error. The LWP init debug countdown is disabled; BusyBox `ash` is also
+started by the rootfs init script and may share the serial console.
 
 Build results are written below `build/<machine>/`. Downloaded source archives
 and installed toolchains are stored below `downloads/`.
@@ -79,6 +134,11 @@ not by smart-build package metadata. Unrecorded package directories that would
 participate in the kernel build are removed with a warning.
 
 ## Common commands
+
+Opt-in [terminal integration tests](docs/testing/tui-runtime.md) provide UART
+keyboard/mouse input, VT screen evidence, and exact file checks for tmux/MC.
+Use `python tests/runtime/run.py --list` to inspect implementation coverage;
+listed cases are not necessarily implemented or validated.
 
 ```sh
 ./smart-build --help
@@ -128,6 +188,24 @@ with `scons --verbose` to show the complete compiler and linker commands.
 `build --dry-run` currently prints a placeholder task plan. It is useful for a
 high-level preview, but it is not guaranteed to match every task in a real
 build.
+
+Incremental builds validate input/recipe signatures, dependency result metadata,
+and output contents. Failed retries invalidate old success records, and cache
+hits restore execution metadata in the manifest. Older cache formats rebuild
+automatically. See [compatibility](docs/compatibility.md) for preparation-tree
+exceptions and the distinction between filesystem fingerprints and raw SHA256.
+Package dependencies must exist or resolve to an unambiguous provider.
+Backend and target authoring is described in [extension contracts](docs/extending-backends.md).
+
+Full rootfs assembly starts from the BusyBox base. An explicitly selected
+package may replace an applet link that points to that base's `/bin/busybox`;
+other existing symlinks and conflicting files remain errors.
+
+The checked-in BusyBox configuration is trimmed for the RT-Smart capability
+floor used by `qemu-virt-riscv64` and K230. Linux virtual-console, module,
+namespace, swap/loop, inotify, hardware-ioctl, and Linux identity-management
+applets are disabled, so their applet symlinks are not installed. Supported
+applets continue to use `CONFIG_INSTALL_APPLET_SYMLINKS`.
 
 ## Documentation
 
