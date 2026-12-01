@@ -7,7 +7,7 @@ smart-build 当前定义了四种 rootfs 选项。
 | 选项 | 构建模式 | 软件包 | 镜像 |
 | --- | --- | --- | --- |
 | `minimal` | static、dynamic、mixed | `hello` | `minirootfs.img` |
-| `basic` | static | BusyBox 和 `hello` | `busybox-rootfs.img` |
+| `basic` | static | BusyBox | `busybox-rootfs.img` |
 | `full` | static、dynamic、mixed | profile 或手动选择 | `rootfs.img` |
 | `none` | 无 | 无 | 无 |
 
@@ -18,6 +18,23 @@ smart-build 当前定义了四种 rootfs 选项。
 - `full`：`rootfs/full/rootfs.yaml` 当前包含的所有软件包描述。
 
 软件包依赖和 `selects` 关系可能会添加 profile 列表之外的软件包。
+
+`k230` 板卡默认使用不带应用软件包的 `basic` BusyBox 根文件系统。需要应用
+软件包时，可切换为 `full` 或 `minimal`。
+
+## RT-Smart 上的 BusyBox
+
+BusyBox 基础文件系统仍为支持的命令安装 applet 符号链接。默认配置会删除依赖
+Linux 虚拟终端、内核模块、namespace、swap/loop 设备、inotify、硬件 ioctl 或
+Linux 身份切换的 applet，避免把目标 RT-Smart 内核无法执行的命令链接放入 rootfs。
+
+## 动态运行库文件
+
+对于 `dynamic` 和 `mixed` 构建，rootfs 暂存阶段会保留软件包声明的全部共享库
+文件，包括未版本化的 `.so`、SONAME `.so.N` 和版本化的 `.so.N.M` 文件。同时
+会将所选工具链的 musl loader 和运行库安装到 `/lib`：`libc.so`、
+`libgcc_s.so.1`、可用时的 `libatomic.so.1` 和 `libstdc++.so.6`。头文件和静态
+`.a` 文件属于开发文件，不会进入 rootfs。
 
 ## 镜像格式
 

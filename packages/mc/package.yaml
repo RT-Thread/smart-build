@@ -16,6 +16,9 @@ source:
   sha256: cae149d42f844e5185d8c81d7db3913a8fa214c65f852200a9d896b468af164c
   local_files:
   - sbuild.py
+  - patches/mc-4.8.33-extended-keys.patch
+  patches:
+  - patches/mc-4.8.33-extended-keys.patch
   files:
   - sbuild.py
 build:

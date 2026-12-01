@@ -102,6 +102,7 @@ def main() -> int:
     )
 
     toolchain_bin = Path(os.environ["SMART_BUILD_TOOLCHAIN_BIN"])
+    cpu = os.environ["SMART_BUILD_TARGET"].split("-", 1)[0]
     cross_file = work / "meson-cross.txt"
     cross_file.write_text(
         "[binaries]\n"
@@ -112,9 +113,13 @@ def main() -> int:
         "pkgconfig = 'pkg-config'\n\n"
         "[host_machine]\n"
         "system = 'linux'\n"
-        "cpu_family = 'aarch64'\n"
-        "cpu = 'aarch64'\n"
-        "endian = 'little'\n",
+        f"cpu_family = '{cpu}'\n"
+        f"cpu = '{cpu}'\n"
+        "endian = 'little'\n\n"
+        "[properties]\n"
+        # Smart toolchains may link a pipe2 stub that leaves fds unchanged.
+        # Use GLib's pipe/fcntl fallback rather than trusting a link-only check.
+        "has_function_pipe2 = false\n",
         encoding="ascii",
     )
     env = os.environ.copy()

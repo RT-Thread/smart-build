@@ -73,8 +73,7 @@ def dependency_prefix(package_name: str, required_file: str) -> Path:
 
 def target_libs() -> str:
     libs = ["-lssl", "-lcrypto", "-lz"]
-    target = os.environ.get("SMART_BUILD_TARGET", "")
-    if target.startswith("arm-") or target.startswith("riscv64-"):
+    if os.environ.get("SMART_BUILD_ARCH", "") in ("arm", "riscv64"):
         libs.append("-latomic")
     return " ".join(libs)
 

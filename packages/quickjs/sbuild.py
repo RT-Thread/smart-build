@@ -61,8 +61,7 @@ def first_existing(*paths: Path) -> Path:
 
 
 def target_extra_libs() -> str:
-    target = os.environ.get("SMART_BUILD_TARGET", "")
-    if target.startswith("riscv64-") or target.startswith("arm-"):
+    if os.environ.get("SMART_BUILD_ARCH", "") in ("arm", "riscv64"):
         return "-latomic"
     return ""
 

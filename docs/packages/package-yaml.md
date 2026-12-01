@@ -43,6 +43,14 @@ package Kconfig turns `depends`, `host_depends`, and `selects` into `select`, so
 a package stays checkable and pulls in its requirements. Host dependencies are
 used by the build graph but are excluded from target IPKG assembly.
 
+Missing `depends`, `host_depends`, or `selects` entries are errors. Target
+`depends: [libc]` is the explicitly recognized toolchain capability; arbitrary
+missing names are not treated as external dependencies. Direct package names
+take precedence over capabilities. If multiple packages provide a capability,
+exactly one must be explicitly selected; otherwise resolution fails with an
+ambiguous-provider error. Dependency cycles and conflicts with selected
+capabilities are rejected before task execution.
+
 The generated `packages/Kconfig` index groups packages into menus such as
 Networking, Libraries, and Development and testing. Set `category` to override
 the default group; unknown names appear in Other.
@@ -130,6 +138,12 @@ install:
 
 Every declared output must be created below the package staging directory.
 Output paths are absolute rootfs paths in metadata but cannot escape staging.
+
+The script runs with the cross toolchain in `CC`, `CXX`, `AR`, and the other
+tool variables, plus `SMART_BUILD_TARGET` (the target triple),
+`SMART_BUILD_ARCH` (`aarch64`, `arm`, or `riscv64`), and
+`SMART_BUILD_CMAKE_SYSTEM_PROCESSOR`. Use the architecture variables instead
+of parsing the triple, so a new board or toolchain needs no package change.
 
 ## ament CMake backend
 

@@ -42,6 +42,12 @@
 `host_depends` 和 `selects` 都写成 `select`，因此软件包始终可以勾选，并自动
 带上所需依赖。Host 依赖只参与构建图，不进入目标 IPKG。
 
+`depends`、`host_depends` 或 `selects` 引用不存在的名称时会报错。目标侧
+`depends: [libc]` 是显式认可的工具链能力，其他缺失名称不会被视为外部依赖。
+直接的软件包名称优先于 capability。同一 capability 有多个 provider 时，必须
+显式选择其中恰好一个，否则解析会报告歧义。依赖环及与已选 capability 的冲突
+都会在任务执行前被拒绝。
+
 生成的 `packages/Kconfig` 索引会按 Networking、Libraries、Development and
 testing 等菜单分组。可用 `category` 覆盖默认分组；未分类的软件包会出现在
 Other 中。
@@ -126,6 +132,11 @@ install:
 
 每个声明的输出都必须创建在软件包暂存目录下。元数据中的输出路径是绝对
 rootfs 路径，但不能越出暂存目录。
+
+脚本运行时，`CC`、`CXX`、`AR` 等工具变量指向交叉工具链，并提供
+`SMART_BUILD_TARGET`（目标三元组）、`SMART_BUILD_ARCH`（`aarch64`、`arm` 或
+`riscv64`）以及 `SMART_BUILD_CMAKE_SYSTEM_PROCESSOR`。请使用架构变量而不要解析
+三元组，这样新增板卡或工具链时无需修改软件包。
 
 ## ament CMake 后端
 

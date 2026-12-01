@@ -61,15 +61,19 @@ def copy_tree(source: Path, destination: Path) -> None:
     shutil.copytree(source, destination, symlinks=False)
 
 
+OPENSSL_TARGETS = {
+    "aarch64": "linux-aarch64",
+    "arm": "linux-armv4",
+    "riscv64": "linux64-riscv64",
+}
+
+
 def openssl_target() -> str:
-    text = f"{os.environ.get('SMART_BUILD_TARGET', '')} {os.environ.get('MACHINE', '')}".lower()
-    if "riscv64" in text:
-        return "linux64-riscv64"
-    if "aarch64" in text or "arm64" in text:
-        return "linux-aarch64"
-    if "arm" in text:
-        return "linux-armv4"
-    return "linux-aarch64"
+    arch = os.environ.get("SMART_BUILD_ARCH", "")
+    try:
+        return OPENSSL_TARGETS[arch]
+    except KeyError:
+        raise SystemExit(f"unsupported OpenSSL arch: {arch or '<empty>'}") from None
 
 
 def toolchain_env() -> dict[str, str]:

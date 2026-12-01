@@ -51,7 +51,10 @@ without a `configure` mapping do not provide an interactive configuration step.
 
 Library packages stage headers and libraries. Executable packages stage files
 at the rootfs paths declared by their build and install metadata. The rootfs
-assembly step rejects conflicting files from different packages.
+assembly step rejects conflicting files from different packages. When a full
+rootfs starts from the BusyBox base, an explicitly selected package may replace
+an applet link that points to that base's `/bin/busybox`; other existing
+symlinks and conflicting files remain errors.
 
 Some metadata options are currently recorded but not consumed by every package
 backend. Confirm the generated files when changing package-specific options.
