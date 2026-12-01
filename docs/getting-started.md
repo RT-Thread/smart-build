@@ -42,6 +42,10 @@ an optional `TOOLCHAIN_PATH`, and the repository cache:
 downloads/toolchains/<package>-<version>
 ```
 
+For `k230`, the selected package is the Env SDK
+`riscv64-linux-musleabi-gcc-latest` toolchain. `TOOLCHAIN_PATH` remains the
+explicit override.
+
 List versions and state with `./smart-build toolchain list --machine
 qemu-virt-aarch64`. When an interactive build finds a missing downloadable
 version, it asks before downloading into `downloads/toolchains/`. In scripts,
@@ -101,6 +105,29 @@ Build a smaller target while working on one domain:
 ./smart-build build package:zlib
 ./smart-build build rootfs
 ```
+
+The physical K230 target has no QEMU profile. Its board defconfig selects the
+`basic` BusyBox rootfs in static mode and builds no additional application
+packages by default; run its environment check and build as follows:
+
+```sh
+./smart-build --machine k230 doctor
+./smart-build --machine k230 build all
+```
+
+The resulting `rtthread.bin` and `busybox-rootfs.img` are under the machine's
+`images/` directory. The final SD-card image combines the board-owned firmware
+components under `boards/k230/firmware/` with the common kernel and embeds the
+configured ext4 rootfs as the first MBR partition, registered by RT-Thread as
+`sd0p0`, which the K230 kernel mounts at `/`. K230 image packaging is implemented
+in smart-build, so no K230 SDK checkout, vendor script, or separate firmware
+download is needed. `qemu-smoke` is not available for this board.
+
+For a standalone K230 QEMU boot attempt, install the K230 QEMU bundle at
+`~/qemu-k230` and run `./scripts/run-k230-qemu.sh`. Set `QEMU_K230_DIR` if it
+is installed elsewhere. The current model reaches an early kernel assertion
+and has no SDHCI device for the ext4 rootfs; see the
+[board guide](boards/supported-boards.md).
 
 `build kernel` first copies the board's `kernel_defconfig` to the RT-Thread BSP,
 normalizes it with `scons --pyconfig-silent`, removes unrecorded buildable

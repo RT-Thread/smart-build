@@ -1,0 +1,28 @@
+schema_version: 1
+kind: board
+name: k230
+title: K230
+version: 0.1.0
+chip: k230
+sdcard_image:
+  # These are the only board-specific boot inputs. They are versioned with the
+  # board so image assembly does not depend on a vendor SDK checkout.
+  firmware:
+    boot_prefix:
+      path: firmware/boot-prefix.img.gz
+      sha256: 7d8ab40b387d13953499b6048873b0e531dc92b88a56b8879c17ac54011468ff
+      compression: gzip
+      size: 16M
+    spl:
+      path: firmware/fn_u-boot-spl.bin
+      sha256: 54268fbba860f642609bbf53d45c8b3844f58e7250473029ea8109c7aef59461
+    uboot:
+      path: firmware/fn_ug_u-boot.bin
+      sha256: 7bae553692b3e8fbc56d62aae06e0114f1eebbc37c5eb0877b4e9f2e385380d8
+    env:
+      path: firmware/env.bin
+      sha256: 4d4668164f5885548c6d3d0b87a7ed44c6faa6a440410f722dfc1a8c36b73589
+    opensbi:
+      path: firmware/opensbi_fw_jump.bin
+      sha256: 3e7c2e665c1bfae71fd7f9e05c7f20d65736649a62293148b3c8bfb3263be9e5
+      payload_offset: 0x20000

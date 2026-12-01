@@ -39,6 +39,9 @@ ln -s /path/to/rt-thread rt-thread
 downloads/toolchains/<package>-<version>
 ```
 
+对于 `k230`，所选工具链为 Env SDK 的
+`riscv64-linux-musleabi-gcc-latest`。仍可使用 `TOOLCHAIN_PATH` 显式覆盖。
+
 使用 `./smart-build toolchain list --machine qemu-virt-aarch64` 查看版本和状态。
 交互式构建发现所选的可下载工具链缺失时，会先询问是否下载到
 `downloads/toolchains/`。脚本中使用
@@ -94,6 +97,25 @@ smart-build 会在所选 BSP 目录中，以 `--update` 参数调用第一个路
 ./smart-build build package:zlib
 ./smart-build build rootfs
 ```
+
+物理 K230 目标没有 QEMU profile。板卡 defconfig 选择 `basic` BusyBox rootfs
+和静态模式，默认不构建额外的应用软件包，可使用以下命令检查环境并构建：
+
+```sh
+./smart-build --machine k230 doctor
+./smart-build --machine k230 build all
+```
+
+生成的 `rtthread.bin` 和 `busybox-rootfs.img` 位于该机器的 `images/` 目录。独立
+的 SD 卡镜像会将 `boards/k230/firmware/` 下的板级启动组件与通用内核组合，并将
+配置的 ext4 rootfs 放入第一个 MBR 分区；RT-Thread 将其注册为 `sd0p0`，K230
+内核启动后挂载到 `/`。K230 镜像打包逻辑已包含在 smart-build 中，不需要 K230
+SDK 检出目录、脚本或额外下载固件。该板卡不能使用 `qemu-smoke`。
+
+单独尝试 K230 QEMU 启动时，将 K230 QEMU 安装在 `~/qemu-k230`，运行
+`./scripts/run-k230-qemu.sh`；安装在其他位置时设置 `QEMU_K230_DIR`。
+当前机型会在内核早期断言，且没有可供 ext4 rootfs 使用的 SDHCI 设备；
+详见[板卡指南](boards/supported-boards_zh.md)。
 
 `build kernel` 会先将板卡的 `kernel_defconfig` 复制到 RT-Thread BSP，通过
 `scons --pyconfig-silent` 进行规范化，在 warning 提示后删除未登记但会参与

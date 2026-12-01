@@ -32,7 +32,9 @@ SDCARD_IMAGE_TASK_ID = "sdcard:image"
 
 # SoC family name -> backend module. This table is the only place that knows
 # which families exist; everything else dispatches through get_sdcard_backend.
-_BACKEND_MODULES = {}
+_BACKEND_MODULES = {
+    "k230": "smart_build.domains.k230_image",
+}
 
 _BACKEND_PROTOCOL = (
     "CONFIG_KEYS",
