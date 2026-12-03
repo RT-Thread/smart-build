@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import DEFAULT_MACHINE
+from .domains.qemu import machine_has_optional_qemu
 from .domains.toolchain import resolve_toolchain, resolve_toolchain_selection
 from .env_packages import EnvPackages
 from .errors import SmartBuildError
@@ -124,8 +125,6 @@ def _qemu_host_checks(metadata):
     For a physical board with optional emulation the emulator is an add-on, so
     report it as an informational check instead of failing the environment.
     """
-    from .domains.qemu import machine_has_optional_qemu
-
     if not metadata.qemu_binary:
         return []
     if not machine_has_optional_qemu(metadata):

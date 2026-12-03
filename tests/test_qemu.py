@@ -421,3 +421,16 @@ def test_doctor_requires_emulator_for_native_qemu_boards(monkeypatch):
 
     with pytest.raises(SmartBuildError, match="required host tool not found"):
         doctor._qemu_host_checks(machine)
+
+
+def test_host_tools_record_skips_optional_emulator(tmp_path):
+    from smart_build.doctor import host_tools_record
+
+    _write_emulation_board(tmp_path, "virt-riscv64")
+    machine = load_machine(tmp_path, "phys")
+
+    records = host_tools_record(machine=machine, required=False)
+
+    # An emulation board's main build must not require the emulator, so it is
+    # not recorded as a host tool for manifests either.
+    assert "qemu-system-riscv64" not in records
