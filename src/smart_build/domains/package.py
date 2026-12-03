@@ -121,6 +121,8 @@ def package_task(
     implementations = (
         Path(__file__).with_name("binary_checks.py"), helper_dir / "cmake_package.py",
         helper_dir / "ament_package.py", helper_dir / "configure.py", helper_dir / "rtthread_scons.py",
+        # Central arch table drives CMake processor/readelf selection at run time.
+        helper_dir / "arches.py",
     )
     tasks = [replace(task, implementation_inputs=(*task.implementation_inputs, *implementations)) for task in tasks]
     return tasks if isinstance(result, list) else tasks[0]

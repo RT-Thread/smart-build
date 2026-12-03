@@ -132,6 +132,7 @@ def busybox_fetch_task(paths, downloader=None, md5=BUSYBOX_MD5, url=BUSYBOX_URL,
             }
         },
         manifest_fields={"busybox": manifest},
+        provenance_fields=("busybox.source",),
     )
 
 
@@ -204,7 +205,14 @@ def busybox_build_task(paths, toolchain=None, command_runner=None, jobs=None):
         id="busybox:build",
         domain="busybox",
         action="build",
-        inputs=[source / ".smart-build-prepared.json", source / ".config", sdk, *busybox_patch_paths(paths)],
+        # `make oldconfig` rewrites source/.config during the build, so the
+        # reference config is the reproducible input to fingerprint.
+        inputs=[
+            source / ".smart-build-prepared.json",
+            busybox_config_path(paths),
+            sdk,
+            *busybox_patch_paths(paths),
+        ],
         outputs=[install, install / "bin" / "busybox", *compat_outputs],
         deps=["busybox:prepare"],
         workdir=source,

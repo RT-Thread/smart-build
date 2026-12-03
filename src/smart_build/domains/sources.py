@@ -34,6 +34,7 @@ def rt_thread_source_task(paths, command_runner=None):
             "source": str(source),
         },
         manifest_fields={"rt_thread": _rt_thread_source_record(source, reused=None)},
+        provenance_fields=("rt_thread.reused",),
     )
 
 
