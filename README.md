@@ -70,14 +70,12 @@ To select a machine without changing the workspace configuration:
 ./smart-build build all --machine k230
 ```
 
-For a standalone K230 QEMU boot attempt using `~/qemu-k230`, run
-`./scripts/run-k230-qemu.sh` after building the K230 kernel and rootfs.
-`QEMU_K230_DIR` can point to another installation. This launcher is separate
-from `qemu-smoke`. The current K230 QEMU model has no SDHCI controller, so
-passing the ext4 image with `-initrd` does not make the kernel's `sd0p0`
-rootfs available. The K230D firmware also uses a physical load address that
-differs from QEMU's direct-boot address; see the
-[board guide](docs/boards/supported-boards.md) for the observed boot limit.
+`qemu-smoke` is not available for K230 because the board has no QEMU profile.
+An external K230 QEMU model is not a substitute: it stops during early kernel
+initialization and has no SDHCI controller for the ext4 rootfs. The K230D
+firmware also uses a physical load address that differs from QEMU's direct-boot
+address. See the [board guide](docs/boards/supported-boards.md) for the
+observed boot limit.
 
 With a RISC-V rootfs profile that selects tmux, run
 `build/qemu-virt-riscv64/run_qemu_nographic.sh rootfs.img` and enter `tmux`

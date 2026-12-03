@@ -66,11 +66,9 @@ python -m pip install -e .
 ./smart-build build all --machine k230
 ```
 
-构建 K230 内核和 rootfs 后，可用 `./scripts/run-k230-qemu.sh` 调用
-`~/qemu-k230` 中的 QEMU 尝试启动；其他安装位置可通过 `QEMU_K230_DIR`
-指定。此脚本独立于 `qemu-smoke`。当前 K230 QEMU 机型没有 SDHCI 控制器，
-通过 `-initrd` 装入内存的 ext4 镜像不会成为内核所需的 `sd0p0` 根分区。
-K230D 固件的物理装载地址也与 QEMU 直接启动地址不同；实际启动限制见
+K230 没有 QEMU profile，因此不能使用 `qemu-smoke`。外部的 K230 QEMU 机型也
+不能替代它：该机型会在内核早期断言，且没有可供 ext4 rootfs 使用的 SDHCI
+控制器。K230D 固件的物理装载地址也与 QEMU 直接启动地址不同。实际启动限制见
 [板卡指南](docs/boards/supported-boards_zh.md)。
 
 使用已选择 tmux 的 RISC-V rootfs profile 时，可运行
