@@ -66,6 +66,10 @@ def host_tools_record(machine=None, required=True):
         names = ["scons", "make", "cmake", "mke2fs"]
         if metadata.qemu_binary:
             names.append(metadata.qemu_binary)
+        if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
+            # Custom DTS builds shell out to cpp/dtc; keep recording them even
+            # though optional discovery must not fail when they are absent.
+            names.extend(("cpp", "dtc"))
         checks = [_check_python()]
         for name in names:
             try:

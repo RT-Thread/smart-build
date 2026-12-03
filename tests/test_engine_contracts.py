@@ -366,3 +366,110 @@ def test_atomic_publication_preserves_previous_record_on_failure(tmp_path, monke
         write_json_atomic(path, {"new": True})
     assert path.read_bytes() == previous
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_executor_default_arguments_invalidate_signature(tmp_path):
+    def factory(value="one"):
+        def executor(task, log):
+            task.outputs[0].write_text(value)
+            return 0
+        return executor
+
+    default_task = _task(tmp_path, factory())
+    changed = _task(tmp_path, factory("two"))
+    cache = Cache(tmp_path / "stamps")
+    assert cache.signature(changed) != cache.signature(default_task)
+    assert _run(tmp_path, [default_task])[0].status == "success"
+    assert _run(tmp_path, [changed])[0].status == "success"
+    assert changed.outputs[0].read_text() == "two"
+
+
+def test_nested_output_symlink_referent_changes_invalidate_cache(tmp_path):
+    referent = tmp_path / "referent"
+    referent.write_text("data")
+
+    def executor(task, log):
+        output = task.outputs[0]
+        output.mkdir()
+        (output / "link").symlink_to(referent)
+        return 0
+
+    task = _task(tmp_path, executor)
+    cache = Cache(tmp_path / "stamps")
+    _run(tmp_path, [task])
+    assert cache.is_hit(task)
+    referent.write_text("tampered")
+    assert not cache.is_hit(task)
+
+
+def test_run_provenance_does_not_invalidate_dependency_cache(tmp_path):
+    state = {"reused": False}
+
+    def producer(task, log):
+        task.outputs[0].write_text("artifact")
+        task.manifest_fields["source"] = {"reused": state["reused"], "version": "1.0"}
+        return 0
+
+    def consumer(task, log):
+        metadata = task.dependency_metadata("producer:build")
+        task.outputs[0].write_text(metadata["source"]["version"])
+        return 0
+
+    parent = _task(tmp_path, producer, "producer", cache_policy="never", provenance_fields=("source.reused",))
+    child = _task(tmp_path, consumer, "consumer", deps=[parent.id])
+    _run(tmp_path, [parent, child])
+    state["reused"] = True
+    results = _run(tmp_path, [parent, child])
+    assert results[-1].status == "skipped"
+    assert child.outputs[0].read_text() == "1.0"
+
+
+def test_task_cache_metadata_drops_only_declared_provenance(tmp_path):
+    task = _task(tmp_path, None, provenance_fields=("source.reused", "nested.missing"))
+    metadata = {"source": {"reused": True, "version": "1.0"}, "checksum": "abc"}
+    assert task.cache_metadata(metadata) == {
+        "source": {"version": "1.0"},
+        "checksum": "abc",
+    }
+
+
+def test_fingerprint_including_arches_module_invalidates_on_arch_table_change(tmp_path):
+    helper = tmp_path / "arches.py"
+    helper.write_text("CMAKE_PROCESSOR = 'aarch64'\n")
+
+    def executor(task, log):
+        return 0
+
+    task = _task(tmp_path, executor, implementation_inputs=[helper])
+    cache = Cache(tmp_path / "stamps")
+    original = cache.signature(task)
+    helper.write_text("CMAKE_PROCESSOR = 'riscv64'\n")
+    assert cache.signature(task) != original
+
+
+def test_provenance_switch_keeps_busybox_prepare_cache_hit_like_build(tmp_path):
+    """A second build sees source=local instead of download; the cache must hit."""
+    state = {"mode": "download", "calls": 0}
+
+    def producer(task, log):
+        state["calls"] += 1
+        task.outputs[0].write_text("archive")
+        task.manifest_fields["busybox"] = {
+            "md5": "abc",
+            "source": state["mode"],
+            "archive_sha256": "sha",
+        }
+        return 0
+
+    def consumer(task, log):
+        task.outputs[0].write_text("prepared")
+        return 0
+
+    parent = _task(tmp_path, producer, "busybox", cache_policy="never",
+                   provenance_fields=("busybox.source",))
+    child = _task(tmp_path, consumer, "prep", deps=[parent.id], inputs=parent.outputs)
+    _run(tmp_path, [parent, child])
+    state["mode"] = "local"
+    results = _run(tmp_path, [parent, child])
+    assert results[-1].status == "skipped"
+    assert state["calls"] == 2

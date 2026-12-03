@@ -38,6 +38,9 @@ class Task:
     command: tuple = ()
     cache_extra: dict = field(default_factory=dict)
     manifest_fields: dict = field(default_factory=dict)
+    # Run-only facts such as "reused a local archive" must not enter the cache
+    # signature, or an unchanged second build would miss and rebuild.
+    provenance_fields: tuple = ()
     placeholder: bool = False
     output_policy: str = "content"
     recipe_version: str = "1"
@@ -62,8 +65,13 @@ class Task:
         object.__setattr__(self, "workdir", Path(self.workdir))
         object.__setattr__(self, "log_path", Path(self.log_path))
         object.__setattr__(self, "command", tuple(str(part) for part in self.command))
+        object.__setattr__(self, "provenance_fields", tuple(str(path) for path in self.provenance_fields))
         for name in ("env", "cache_extra", "manifest_fields"):
             object.__setattr__(self, name, deepcopy(dict(getattr(self, name))))
+
+    def cache_metadata(self, metadata):
+        """Drop run provenance from metadata before it enters a cache signature."""
+        return _without_paths(metadata, _field_paths(metadata, self.provenance_fields))
 
     def command_hash(self):
         payload = {
@@ -108,6 +116,10 @@ class TaskExecution:
 
     def __getattr__(self, name):
         return getattr(self.task, name)
+
+    def cache_metadata(self):
+        """Signature metadata without run provenance such as reuse flags."""
+        return self.task.cache_metadata(self.manifest_fields)
 
     def dependency_metadata(self, task_id):
         if task_id not in self.task.deps:
@@ -188,6 +200,37 @@ class TaskGraph:
         return bool(self.tasks) and all(task.placeholder for task in self.tasks)
 
 
+def _field_paths(mapping, paths):
+    """Resolve dotted provenance paths, keeping only those present in mapping."""
+    resolved = set()
+    for path in paths:
+        parts = tuple(part for part in str(path).split(".") if part)
+        current = mapping
+        for part in parts[:-1]:
+            if not isinstance(current, dict) or part not in current:
+                current = None
+                break
+            current = current[part]
+        if parts and isinstance(current, dict) and parts[-1] in current:
+            resolved.add(parts)
+    return frozenset(resolved)
+
+
+def _without_paths(mapping, paths):
+    if not paths:
+        return deepcopy(mapping)
+    result = deepcopy(mapping)
+    for path in sorted(paths, key=len, reverse=True):
+        current = result
+        for part in path[:-1]:
+            current = current.get(part) if isinstance(current, dict) else None
+            if current is None:
+                break
+        if isinstance(current, dict):
+            current.pop(path[-1], None)
+    return result
+
+
 def _executor_fingerprint(executor):
     if executor is None:
         return None
@@ -195,6 +238,9 @@ def _executor_fingerprint(executor):
         "module": getattr(executor, "__module__", ""),
         "qualname": getattr(executor, "__qualname__", type(executor).__qualname__),
     }
+    arguments = _executor_arguments(executor)
+    if arguments:
+        record["arguments"] = arguments
     code = getattr(executor, "__code__", None)
     if code is not None:
         record["code_sha256"] = hashlib.sha256(marshal.dumps(code)).hexdigest()
@@ -210,3 +256,35 @@ def _executor_fingerprint(executor):
     if source and Path(source).is_file():
         record["source_sha256"] = content_sha256(source)
     return record
+
+
+def _executor_arguments(executor):
+    """Capture call defaults so parameterised factories cannot reuse stale output."""
+    try:
+        signature = inspect.signature(executor)
+    except (TypeError, ValueError):
+        return None
+    arguments = {}
+    for name, parameter in signature.parameters.items():
+        if parameter.default is inspect.Parameter.empty:
+            continue
+        arguments[name] = _executor_argument_value(parameter.default)
+    return arguments or None
+
+
+def _executor_argument_value(value):
+    if isinstance(value, (str, int, float, bool, type(None))):
+        return value
+    if isinstance(value, Path):
+        return {"path": str(value)}
+    if isinstance(value, (bytes, bytearray)):
+        return {"sha256": hashlib.sha256(bytes(value)).hexdigest(), "size": len(value)}
+    if isinstance(value, (tuple, list)):
+        return [_executor_argument_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _executor_argument_value(item) for key, item in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted(
+            (repr(_executor_argument_value(item)) for item in value),
+        )
+    return {"type": type(value).__qualname__, "repr": repr(value)}

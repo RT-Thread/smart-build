@@ -3,6 +3,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from ..errors import SmartBuildError
 from .atomic import write_json_atomic
 from .fingerprints import input_record, path_record
 
@@ -87,11 +88,29 @@ class Cache:
     def output_records(self, task):
         if task.output_policy == "exists":
             return [{"path": str(path), "exists": path.exists()} for path in task.outputs]
-        return [
-            {key: value for key, value in (input_record(path) if path.is_symlink() else path_record(path)).items()
-             if key != "entries"}
-            for path in task.outputs
-        ]
+        return [self._output_record(path) for path in task.outputs]
+
+    def _output_record(self, path):
+        # Directory outputs (installed trees) contain symlinks; record what the
+        # referents hold so a corrupted target is not hidden by a cache hit.
+        if path.is_symlink():
+            record = input_record(path)
+        else:
+            record = path_record(path)
+            if path.is_dir():
+                links = {}
+                for entry in record.get("entries", ()):
+                    if entry.get("type") != "symlink":
+                        continue
+                    try:
+                        links[entry["path"]] = input_record(path / entry["path"])
+                    except SmartBuildError:
+                        # A dangling or cyclic link is already covered by its
+                        # target text in the directory record.
+                        continue
+                if links:
+                    record["link_referents"] = links
+        return {key: value for key, value in record.items() if key != "entries"}
 
     def stamp_path(self, task):
         digest = hashlib.sha256(task.id.encode("utf-8")).hexdigest()[:16]
