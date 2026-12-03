@@ -108,3 +108,122 @@ def test_ipkg_install_rolls_back_files_when_a_later_file_conflicts(tmp_path):
 
     assert not (rootfs / "usr/share/first.txt").exists()
     assert existing.read_text(encoding="utf-8") == "existing\n"
+
+
+def test_ipkg_can_replace_busybox_applet_link(tmp_path):
+    source = tmp_path / "bunzip2"
+    source.write_text("standalone bzip2\n", encoding="utf-8")
+    package = tmp_path / "bzip2.ipk"
+    create_ipkg(
+        package,
+        package="bzip2",
+        version="1.0.8",
+        architecture="all",
+        depends="",
+        description="bzip2 utilities",
+        files=[PackageFile(source=source, path="/usr/bin/bunzip2", mode=0o755)],
+    )
+    rootfs = tmp_path / "rootfs"
+    busybox = rootfs / "bin" / "busybox"
+    busybox.parent.mkdir(parents=True)
+    busybox.write_text("busybox\n", encoding="utf-8")
+    applet = rootfs / "usr/bin/bunzip2"
+    applet.parent.mkdir(parents=True)
+    applet.symlink_to("../../bin/busybox")
+
+    records = install_ipkg(package, rootfs, replace_busybox_applets=True)
+
+    assert applet.read_text(encoding="utf-8") == "standalone bzip2\n"
+    assert records[0]["path"] == "usr/bin/bunzip2"
+
+
+def test_ipkg_busybox_applet_replacement_rolls_back_link(tmp_path):
+    first = tmp_path / "bunzip2"
+    first.write_text("standalone bzip2\n", encoding="utf-8")
+    conflict = tmp_path / "conflict"
+    conflict.write_text("incoming\n", encoding="utf-8")
+    package = tmp_path / "rollback-bzip2.ipk"
+    create_ipkg(
+        package,
+        package="rollback-bzip2",
+        version="1.0",
+        architecture="all",
+        depends="",
+        description="rollback bzip2 utilities",
+        files=[
+            PackageFile(source=first, path="/usr/bin/bunzip2", mode=0o755),
+            PackageFile(source=conflict, path="/usr/share/conflict", mode=0o644),
+        ],
+    )
+    rootfs = tmp_path / "rootfs"
+    busybox = rootfs / "bin" / "busybox"
+    busybox.parent.mkdir(parents=True)
+    busybox.write_text("busybox\n", encoding="utf-8")
+    applet = rootfs / "usr/bin/bunzip2"
+    applet.parent.mkdir(parents=True)
+    applet.symlink_to("../../bin/busybox")
+    existing = rootfs / "usr/share/conflict"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+    existing.write_text("existing\n", encoding="utf-8")
+
+    with pytest.raises(SmartBuildError, match="package file conflict"):
+        install_ipkg(package, rootfs, replace_busybox_applets=True)
+
+    assert applet.is_symlink()
+    assert str(applet.readlink()) == "../../bin/busybox"
+    assert existing.read_text(encoding="utf-8") == "existing\n"
+
+
+def test_ipkg_does_not_replace_non_busybox_symlink(tmp_path):
+    source = tmp_path / "bunzip2"
+    source.write_text("standalone bzip2\n", encoding="utf-8")
+    package = tmp_path / "bzip2.ipk"
+    create_ipkg(
+        package,
+        package="bzip2",
+        version="1.0.8",
+        architecture="all",
+        depends="",
+        description="bzip2 utilities",
+        files=[PackageFile(source=source, path="/usr/bin/bunzip2", mode=0o755)],
+    )
+    rootfs = tmp_path / "rootfs"
+    target = tmp_path / "outside"
+    target.write_text("outside\n", encoding="utf-8")
+    applet = rootfs / "usr/bin/bunzip2"
+    applet.parent.mkdir(parents=True)
+    applet.symlink_to(target)
+
+    with pytest.raises(SmartBuildError, match="refusing existing symlink destination"):
+        install_ipkg(package, rootfs, replace_busybox_applets=True)
+
+
+def test_ipkg_runtime_install_skips_headers_and_static_libraries(tmp_path):
+    header = tmp_path / "demo.h"
+    header.write_text("#define DEMO 1\n", encoding="utf-8")
+    static_library = tmp_path / "libdemo.a"
+    static_library.write_bytes(b"archive")
+    executable = tmp_path / "demo"
+    executable.write_text("#!/bin/sh\n", encoding="utf-8")
+    package = tmp_path / "demo.ipk"
+    create_ipkg(
+        package,
+        package="demo-runtime",
+        version="1.0",
+        architecture="all",
+        depends="",
+        description="demo runtime",
+        files=[
+            PackageFile(source=header, path="/usr/include/demo.h", mode=0o644),
+            PackageFile(source=static_library, path="/usr/lib/libdemo.a", mode=0o644),
+            PackageFile(source=executable, path="/usr/bin/demo", mode=0o755),
+        ],
+    )
+    rootfs = tmp_path / "rootfs"
+
+    records = install_ipkg(package, rootfs, runtime_only=True)
+
+    assert (rootfs / "usr/bin/demo").is_file()
+    assert not (rootfs / "usr/include/demo.h").exists()
+    assert not (rootfs / "usr/lib/libdemo.a").exists()
+    assert [record["path"] for record in records] == ["usr/bin/demo"]

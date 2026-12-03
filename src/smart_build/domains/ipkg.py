@@ -2,12 +2,13 @@ import gzip
 import io
 import os
 import tarfile
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..cache import path_record
 from ..errors import SmartBuildError
-from ..tasks import Task
+from ..engine.tasks import Task
 
 
 IPKG_VERSION = b"2.0\n"
@@ -223,7 +224,14 @@ def read_control_fields(path):
         raise SmartBuildError("IPKG", f"{path}: invalid control.tar.gz: {exc}") from exc
 
 
-def install_ipkg(path, rootfs_dir):
+def install_ipkg(path, rootfs_dir, *, replace_busybox_applets=False, runtime_only=False):
+    """Install package files, optionally replacing BusyBox applet links.
+
+    A full rootfs starts from BusyBox's applet links.  Explicit packages may
+    provide a real implementation for one of those applets, but only links
+    resolving to this rootfs's own ``/bin/busybox`` are replaceable.
+    ``runtime_only`` excludes headers and static libraries from rootfs staging.
+    """
     package_path = Path(path)
     rootfs = Path(rootfs_dir)
     fields = read_control_fields(package_path)
@@ -234,10 +242,13 @@ def install_ipkg(path, rootfs_dir):
     rootfs.mkdir(parents=True, exist_ok=True)
     records = []
     created_files = []
+    replaced_symlinks = []
     try:
         with tarfile.open(fileobj=io.BytesIO(data_bytes), mode="r:gz") as archive:
             for member in archive.getmembers():
                 if member.isdir():
+                    if runtime_only and _is_development_member(member.name):
+                        continue
                     destination = _safe_destination(rootfs, member.name)
                     destination.mkdir(parents=True, exist_ok=True)
                     destination.chmod(member.mode & 0o7777)
@@ -246,13 +257,23 @@ def install_ipkg(path, rootfs_dir):
                     raise SmartBuildError("IPKG", f"{package_path}: refusing symlink member: {member.name}")
                 if not member.isfile():
                     raise SmartBuildError("IPKG", f"{package_path}: unsupported data member: {member.name}")
-                destination = _safe_destination(rootfs, member.name)
+                if runtime_only and _is_development_member(member.name):
+                    continue
+                destination = _safe_destination(
+                    rootfs,
+                    member.name,
+                    allow_busybox_symlink=replace_busybox_applets,
+                )
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 handle = archive.extractfile(member)
                 if handle is None:
                     raise SmartBuildError("IPKG", f"{package_path}: cannot read data member: {member.name}")
                 payload = handle.read()
-                existed = destination.exists() or destination.is_symlink()
+                if destination.is_symlink():
+                    original_symlink = destination.readlink()
+                    destination.unlink()
+                    replaced_symlinks.append((destination, original_symlink))
+                existed = destination.exists()
                 try:
                     _install_file(package_path, destination, payload, member.mode & 0o7777)
                 except (SmartBuildError, OSError):
@@ -272,16 +293,22 @@ def install_ipkg(path, rootfs_dir):
                     }
                 )
     except SmartBuildError:
-        for destination in reversed(created_files):
-            if destination.is_file() or destination.is_symlink():
-                destination.unlink()
+        _rollback_ipkg_changes(created_files, replaced_symlinks)
         raise
     except (tarfile.TarError, OSError, EOFError) as exc:
-        for destination in reversed(created_files):
-            if destination.is_file() or destination.is_symlink():
-                destination.unlink()
+        _rollback_ipkg_changes(created_files, replaced_symlinks)
         raise SmartBuildError("IPKG", f"{package_path}: invalid data.tar.gz: {exc}") from exc
     return records
+
+
+def _rollback_ipkg_changes(created_files, replaced_symlinks):
+    for destination in reversed(created_files):
+        if destination.is_file() or destination.is_symlink():
+            destination.unlink()
+    for destination, target in reversed(replaced_symlinks):
+        if destination.exists() or destination.is_symlink():
+            destination.unlink()
+        destination.symlink_to(target)
 
 
 class IpkgDatabase:
@@ -444,18 +471,24 @@ def _make_ipkg_executor(package_manifest):
 
 def _make_files_ipkg_executor(package_manifest, build_task=None, manifest_key=None):
     def executor(task, log):
-        output = Path(package_manifest["file"])
+        manifest = deepcopy(package_manifest)
+        output = Path(manifest["file"])
         if output.exists() or output.is_symlink():
             _prepare_package_output(output)
         if build_task is not None:
-            package_manifest["files"] = _package_files_from_manifest(
-                build_task.manifest_fields[manifest_key],
+            fields = (
+                task.dependency_metadata(build_task.id)
+                if hasattr(task, "dependency_metadata")
+                else build_task.manifest_fields
+            )
+            manifest["files"] = _package_files_from_manifest(
+                fields[manifest_key],
                 manifest_key,
             )
         expanded_files = []
-        for item in package_manifest["files"]:
+        for item in manifest["files"]:
             expanded_files.extend(_expanded_package_files(item))
-        package_manifest["files"] = expanded_files
+        manifest["files"] = expanded_files
         task.manifest_fields["package"]["files"] = expanded_files
         files = [
             PackageFile(source=Path(item["source"]), path=item["path"], mode=int(item.get("mode", 0o755)))
@@ -463,16 +496,17 @@ def _make_files_ipkg_executor(package_manifest, build_task=None, manifest_key=No
         ]
         create_ipkg(
             output,
-            package=package_manifest["name"],
-            version=package_manifest["version"],
-            architecture=package_manifest["architecture"],
-            depends=package_manifest["depends"],
-            provides=package_manifest["provides"],
-            description=package_manifest["description"],
+            package=manifest["name"],
+            version=manifest["version"],
+            architecture=manifest["architecture"],
+            depends=manifest["depends"],
+            provides=manifest["provides"],
+            description=manifest["description"],
             files=files,
         )
-        package_manifest["checksum"] = path_record(output).get("sha256")
-        task.manifest_fields["package"]["checksum"] = package_manifest["checksum"]
+        artifact = path_record(output)
+        task.manifest_fields["package"]["checksum"] = artifact.get("sha256")
+        task.manifest_fields["package"]["content_sha256"] = artifact.get("content_sha256")
         log.write(f"packaged files: {len(files)} -> {output}\n")
         return 0
 
@@ -633,18 +667,35 @@ def _package_file_member_name(raw_path):
     return _data_member_name(path.as_posix())
 
 
-def _safe_destination(rootfs, raw_name):
+def _safe_destination(rootfs, raw_name, *, allow_busybox_symlink=False):
     relative = _safe_relative_path(raw_name)
     destination = Path(rootfs).joinpath(*relative.parts)
     root = Path(rootfs).resolve()
-    if destination.is_symlink():
-        raise SmartBuildError("IPKG", f"refusing existing symlink destination: {raw_name}")
     resolved_parent = destination.parent.resolve()
     try:
         resolved_parent.relative_to(root)
     except ValueError as exc:
         raise SmartBuildError("IPKG", f"rootfs path escapes rootfs: {raw_name}") from exc
+    if destination.is_symlink() and not (
+        allow_busybox_symlink and _is_busybox_applet_symlink(destination, root)
+    ):
+        raise SmartBuildError("IPKG", f"refusing existing symlink destination: {raw_name}")
     return destination
+
+
+def _is_busybox_applet_symlink(destination, rootfs):
+    busybox = rootfs / "bin" / "busybox"
+    if destination == busybox or busybox.is_symlink() or not busybox.is_file():
+        return False
+    try:
+        return destination.resolve(strict=False) == busybox.resolve(strict=False)
+    except OSError:
+        return False
+
+
+def _is_development_member(raw_name):
+    relative = _safe_relative_path(raw_name)
+    return "include" in relative.parts or relative.suffix == ".a"
 
 
 def _safe_relative_path(raw_path):

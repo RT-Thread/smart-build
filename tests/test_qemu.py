@@ -160,3 +160,29 @@ def test_board_device_tree_metadata_is_board_relative(tmp_path):
             encoding="utf-8",
         )
         load_machine(tmp_path, "demo")
+
+
+def test_optional_host_tools_record_device_tree_tools(tmp_path):
+    from smart_build.doctor import host_tools_record
+
+    board = tmp_path / "boards" / "demo"
+    (board / "devicetree").mkdir(parents=True)
+    (board / "devicetree" / "virt.dts").write_text("/dts-v1/; / {};\n", encoding="utf-8")
+    (board / "board.yaml").write_text(
+        "schema_version: 1\nkind: board\nname: demo\nversion: 0.1.0\n"
+        "arch: aarch64\nbsp: demo\nkernel_defconfig: kernel_defconfig\n"
+        "toolchain:\n  package: demo-toolchain\n  target: demo\n  prefix: demo-\n"
+        "devicetree:\n  source: devicetree/virt.dts\n",
+        encoding="utf-8",
+    )
+    machine = load_machine(tmp_path, "demo")
+
+    records = host_tools_record(machine=machine, required=False)
+
+    # Custom DTS builds shell out to cpp/dtc; a normal manifest must still name
+    # them even though discovery stays optional.
+    for name in ("cpp", "dtc"):
+        from shutil import which
+
+        if which(name) is not None:
+            assert name in records

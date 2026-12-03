@@ -17,7 +17,7 @@ from ..cache import path_record
 from ..configure import restore_configuration_sync
 from ..errors import SmartBuildError
 from ..paths import validate_safe_name
-from ..tasks import Task
+from ..engine.tasks import Task
 
 
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -110,6 +110,7 @@ def package_source_task(paths, name, description, command_runner=None):
         executor=_make_source_executor(config, command_runner),
         cache_extra={"source": dict(manifest)},
         manifest_fields={"source": manifest},
+        provenance_fields=("source.reused",),
     )
 
 

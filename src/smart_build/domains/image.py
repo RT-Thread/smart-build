@@ -6,7 +6,9 @@ from ..cache import path_record
 from ..config import resolve_rootfs_selection
 from ..doctor import resolve_host_tool
 from ..errors import SmartBuildError
-from ..tasks import Task
+from ..machines import load_machine
+from ..engine.tasks import Task
+from .qemu import qemu_profile_power_of_two
 from .rootfs import ROOTFS_DIR_NAME
 
 
@@ -193,7 +195,17 @@ def _image_command(filesystem, rootfs_dir, image):
 
 
 def _mke2fs_command(rootfs_dir, image):
-    return [resolve_host_tool("mke2fs"), "-F", "-t", "ext4", "-d", str(rootfs_dir), str(image)]
+    return [
+        resolve_host_tool("mke2fs"),
+        "-F",
+        "-t",
+        "ext4",
+        "-O",
+        "^64bit,^metadata_csum",
+        "-d",
+        str(rootfs_dir),
+        str(image),
+    ]
 
 
 def _image_size(rootfs_dir, configured_size_mb, size_mode, power_of_two=False):
@@ -202,17 +214,21 @@ def _image_size(rootfs_dir, configured_size_mb, size_mode, power_of_two=False):
         return _round_power_of_two(configured_size) if power_of_two else configured_size
     content_size = 0
     for path in rootfs_dir.rglob("*"):
-        if path.is_file():
-            content_size += path.stat().st_size
-        elif path.is_symlink():
+        # Check symlinks first: is_file()/stat() follow links, so a symlink to a
+        # file (e.g. every busybox applet) would otherwise count the target's
+        # full size once per link and inflate the expandable image size.
+        if path.is_symlink():
             content_size += len(os.readlink(path))
+        elif path.is_file():
+            content_size += path.stat().st_size
     requested = max(configured_size, content_size * 4 + 8 * IMAGE_BLOCK)
     image_size = ((requested + IMAGE_BLOCK - 1) // IMAGE_BLOCK) * IMAGE_BLOCK
     return _round_power_of_two(image_size) if power_of_two else image_size
 
 
 def _requires_qemu_sd_power_of_two(paths):
-    return paths.machine == "qemu-vexpress-a9"
+    machine = load_machine(paths.root, paths.machine)
+    return qemu_profile_power_of_two(machine.qemu_profile)
 
 
 def _round_power_of_two(value):

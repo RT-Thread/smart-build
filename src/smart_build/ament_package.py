@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .arches import arch_for_toolchain
 from .errors import SmartBuildError
 
 
@@ -256,11 +257,4 @@ def ament_python_executable(host_sdk_dir):
 
 
 def _cmake_processor(toolchain):
-    target = str(getattr(toolchain, "target", "")).lower()
-    if "riscv64" in target:
-        return "riscv64"
-    if "aarch64" in target or "arm64" in target:
-        return "aarch64"
-    if "arm" in target:
-        return "arm"
-    return "unknown"
+    return arch_for_toolchain(toolchain).cmake_processor

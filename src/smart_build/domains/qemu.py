@@ -1,14 +1,15 @@
 import shutil
 import shlex
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import DEFAULT_ROOTFS_IMAGE_FORMAT, load_defconfig, load_workspace_config
+from ..config import DEFAULT_ROOTFS_IMAGE_FORMAT, load_machine_config, load_workspace_config
 from ..errors import SmartBuildError
 from ..machines import load_machine
 from ..paths import board_defconfig_path
-from ..tasks import Task
-from .devicetree import CUSTOM_DTB_NAME, DEVICETREE_TASK_ID, VIRT_PROFILES, validate_dtb
+from ..engine.tasks import Task
+from .devicetree import CUSTOM_DTB_NAME, DEVICETREE_TASK_ID, validate_dtb
 
 
 QEMU_SCRIPT_TASK_ID = "qemu-script:generate"
@@ -30,9 +31,102 @@ ROOTFS_DRIVER_BY_IMAGE_FORMAT = {
 }
 
 
+@dataclass(frozen=True)
+class QemuProfile:
+    """Data record describing one QEMU machine family.
+
+    Boards reference a profile with ``qemu.profile`` in board.yaml; boards
+    sharing a profile need no code changes. A genuinely new QEMU machine
+    family is one new entry in QEMU_PROFILES below.
+    """
+
+    name: str
+    memory: str
+    machine_flags: tuple = ()
+    requires_cpu: bool = False
+    smp: str | None = None
+    bootargs: object = None  # callable(rootfs_format) -> str; None = no -append
+    rootfs_attachment: str = "virtio-blk"  # "virtio-blk" | "sd"
+    serial_mon_stdio: bool = False
+    hostfwd_port: int | None = None
+    net_device: str | None = None
+    extra_devices: tuple = ()
+    power_of_two: bool = False  # rootfs image must be padded to a power of two
+    # CPU selection: default_cpu is used when the board sets no qemu.cpu;
+    # cpu_options are appended to whichever CPU model is selected.
+    default_cpu: str | None = None
+    cpu_options: str | None = None
+    extra_args: tuple = ()
+    # virt machines generate a device tree and accept -dtb/-append overrides.
+    devicetree: bool = False
+
+
+QEMU_PROFILES = {
+    profile.name: profile
+    for profile in (
+        QemuProfile(
+            name="virt-aarch64",
+            memory="256M",
+            machine_flags=("acpi=on", "its=on", "gic-version=2"),
+            requires_cpu=True,
+            smp="1",
+            bootargs=lambda fmt: (
+                "console=ttyAMA0 earlycon cma=8M coherent_pool=2M "
+                f"root=vda0 rootfstype={_rootfs_driver(fmt, 'virt-aarch64')} rootwait rw"
+            ),
+            serial_mon_stdio=True,
+            hostfwd_port=58080,
+            net_device="virtio-net-device,netdev=net0,speed=800000",
+            extra_devices=("virtio-rng-device", "virtio-serial-device"),
+            devicetree=True,
+        ),
+        QemuProfile(
+            name="virt-riscv64",
+            memory="256M",
+            bootargs=lambda fmt: (
+                "console=ttyS0 earlycon=sbi cma=8M coherent_pool=2M "
+                f"root=vda0 rootfstype={_rootfs_driver(fmt, 'virt-riscv64')} rootwait rw"
+            ),
+            serial_mon_stdio=True,
+            hostfwd_port=58081,
+            net_device="virtio-net-device,netdev=net0",
+            extra_devices=("virtio-serial-device",),
+            default_cpu="rv64",
+            cpu_options="sv48=off,sv57=off",
+            extra_args=("-global", "virtio-mmio.force-legacy=false"),
+            devicetree=True,
+        ),
+        QemuProfile(
+            name="vexpress-a9",
+            memory="128M",
+            rootfs_attachment="sd",
+            power_of_two=True,
+        ),
+    )
+}
+
+
+def get_qemu_profile(profile_name):
+    profile = QEMU_PROFILES.get(profile_name or "")
+    if profile is None:
+        raise SmartBuildError("CONFIG", f"unsupported qemu profile {profile_name!r}")
+    return profile
+
+
+def qemu_profile_has_devicetree(profile_name):
+    profile = QEMU_PROFILES.get(profile_name or "")
+    return bool(profile and profile.devicetree)
+
+
+def qemu_profile_power_of_two(profile_name):
+    profile = QEMU_PROFILES.get(profile_name or "")
+    return bool(profile and profile.power_of_two)
+
+
 def qemu_script_task(paths):
     script = paths.machine_dir / QEMU_SCRIPT_NAME
     machine = load_machine(paths.root, paths.machine)
+    profile = get_qemu_profile(machine.qemu_profile)
     rootfs_format = _configured_rootfs_format(paths)
     command = qemu_command(machine, rootfs_format=rootfs_format)
     manifest = {
@@ -71,93 +165,66 @@ def qemu_script_task(paths):
 def qemu_command(machine, rootfs_format=DEFAULT_ROOTFS_IMAGE_FORMAT, dtb=None, bootargs=None):
     if dtb is None and getattr(machine, "devicetree_source", None) is not None:
         dtb = f"images/{CUSTOM_DTB_NAME}"
-    if machine.qemu_profile not in VIRT_PROFILES and (
-        dtb is not None or bootargs is not None or getattr(machine, "devicetree_source", None)
+    profile = get_qemu_profile(machine.qemu_profile)
+    tree_requested = (
+        dtb is not None
+        or bootargs is not None
+        or getattr(machine, "devicetree_source", None) is not None
         or getattr(machine, "qemu_bootargs", None) is not None
-    ):
+    )
+    if tree_requested and not profile.devicetree:
         raise SmartBuildError("CONFIG", "device tree and bootargs overrides require a QEMU virt profile")
-    if machine.qemu_profile == "virt-aarch64":
-        if not machine.qemu_cpu:
-            raise SmartBuildError("CONFIG", "qemu profile 'virt-aarch64' requires qemu.cpu")
-        return [
-            machine.qemu_binary,
-            "-M",
-            f"{machine.qemu_machine},acpi=on,its=on,gic-version=2",
-            "-cpu",
-            machine.qemu_cpu,
-            "-smp",
-            "1",
-            "-m",
-            "256M",
-            "-kernel",
-            "images/rtthread.bin",
-            *_virt_tree_args(machine, rootfs_format, dtb, bootargs),
-            "-nographic",
-            "-serial",
-            "mon:stdio",
+    machine_arg = machine.qemu_machine
+    if profile.machine_flags:
+        machine_arg = f"{machine_arg},{','.join(profile.machine_flags)}"
+    command = [machine.qemu_binary, "-M", machine_arg]
+    cpu = machine.qemu_cpu or profile.default_cpu
+    if profile.requires_cpu and not cpu:
+        raise SmartBuildError(
+            "CONFIG", f"qemu profile {profile.name!r} requires qemu.cpu"
+        )
+    if cpu:
+        command += ["-cpu", f"{cpu},{profile.cpu_options}" if profile.cpu_options else cpu]
+    if profile.smp:
+        command += ["-smp", profile.smp]
+    command += ["-m", profile.memory, "-kernel", "images/rtthread.bin"]
+    if profile.devicetree:
+        command += _virt_tree_args(machine, rootfs_format, dtb, bootargs, profile)
+    elif profile.bootargs is not None:
+        command += ["-append", profile.bootargs(rootfs_format)]
+    command += ["-nographic"]
+    if profile.serial_mon_stdio:
+        command += ["-serial", "mon:stdio"]
+    command += list(profile.extra_args)
+    if profile.rootfs_attachment == "virtio-blk":
+        command += [
             "-drive",
             "if=none,file=images/${ROOTFS_IMAGE},format=raw,id=blk0",
             "-device",
             "virtio-blk-device,drive=blk0",
-            "-netdev",
-            "user,id=net0,hostfwd=tcp::58080-:22",
-            "-device",
-            "virtio-net-device,netdev=net0,speed=800000",
-            "-device",
-            "virtio-rng-device",
-            "-device",
-            "virtio-serial-device",
         ]
-    if machine.qemu_profile == "virt-riscv64":
-        return [
-            machine.qemu_binary,
-            "-M",
-            machine.qemu_machine,
-            "-cpu",
-            f"{machine.qemu_cpu or 'rv64'},sv48=off,sv57=off",
-            "-m",
-            "256M",
-            "-kernel",
-            "images/rtthread.bin",
-            *_virt_tree_args(machine, rootfs_format, dtb, bootargs),
-            "-nographic",
-            "-global",
-            "virtio-mmio.force-legacy=false",
-            "-drive",
-            "if=none,file=images/${ROOTFS_IMAGE},format=raw,id=blk0",
-            "-device",
-            "virtio-blk-device,drive=blk0",
-            "-netdev",
-            "user,id=net0,hostfwd=tcp::58081-:22",
-            "-device",
-            "virtio-net-device,netdev=net0",
-            "-device",
-            "virtio-serial-device",
-        ]
-    if machine.qemu_profile == "vexpress-a9":
-        return [
-            machine.qemu_binary,
-            "-M",
-            machine.qemu_machine,
-            "-m",
-            "128M",
-            "-kernel",
-            "images/rtthread.bin",
-            "-nographic",
-            "-sd",
-            "images/${ROOTFS_IMAGE}",
-        ]
-    raise SmartBuildError("CONFIG", f"unsupported qemu profile {machine.qemu_profile!r}")
+    elif profile.rootfs_attachment == "sd":
+        command += ["-sd", "images/${ROOTFS_IMAGE}"]
+    else:
+        raise SmartBuildError(
+            "CONFIG",
+            f"qemu profile {profile.name!r} has unsupported rootfs attachment "
+            f"{profile.rootfs_attachment!r}",
+        )
+    if profile.hostfwd_port is not None:
+        command += ["-netdev", f"user,id=net0,hostfwd=tcp::{profile.hostfwd_port}-:22"]
+    if profile.net_device:
+        command += ["-device", profile.net_device]
+    for device in profile.extra_devices:
+        command += ["-device", device]
+    return command
 
 
-def _virt_tree_args(machine, rootfs_format, dtb, bootargs):
+def _virt_tree_args(machine, rootfs_format, dtb, bootargs, profile):
     if bootargs is None:
         bootargs = getattr(machine, "qemu_bootargs", None)
-    if bootargs is None:
-        bootargs = (
-            _aarch64_bootargs(rootfs_format) if machine.qemu_profile == "virt-aarch64"
-            else _riscv64_bootargs(rootfs_format)
-        )
+    if bootargs is None and profile.bootargs is not None:
+        bootargs = profile.bootargs(rootfs_format)
     if not isinstance(bootargs, str) or "\0" in bootargs:
         raise SmartBuildError("CONFIG", "QEMU bootargs must be a string without NUL bytes")
     return ["-append", bootargs, *(["-dtb", str(dtb)] if dtb is not None and dtb is not False else [])]
@@ -169,7 +236,7 @@ def run_qemu_smoke(
     machine = load_machine(paths.root, paths.machine)
     if dtb is not None and auto_dtb:
         raise SmartBuildError("CONFIG", "--dtb and --auto-dtb are mutually exclusive")
-    if (dtb is not None or auto_dtb or bootargs is not None) and machine.qemu_profile not in VIRT_PROFILES:
+    if (dtb is not None or auto_dtb or bootargs is not None) and not qemu_profile_has_devicetree(machine.qemu_profile):
         raise SmartBuildError("CONFIG", "device tree and bootargs overrides require a QEMU virt profile")
     tree = validate_dtb(dtb) if dtb is not None else None
     launcher = paths.machine_dir / QEMU_SCRIPT_NAME
@@ -231,42 +298,40 @@ def run_qemu_smoke(
 
 
 def _rootfs_manifest(paths, machine):
-    if _qemu_profile_accepts_rootfs_image(machine.qemu_profile):
-        choices = ", ".join(ALLOWED_ROOTFS_IMAGES[:-1]) + f", or {ALLOWED_ROOTFS_IMAGES[-1]}"
-        policy = "sd-image-argument" if machine.qemu_profile == "vexpress-a9" else "virtio-image-argument"
-        return {
-            "rootfs_policy": policy,
-            "default_image": _configured_rootfs_image(paths),
-            "allowed_images": list(ALLOWED_ROOTFS_IMAGES),
-            "image_argument": f"optional rootfs image name: {choices}",
-        }
-    raise SmartBuildError("CONFIG", f"unsupported qemu profile {machine.qemu_profile!r}")
+    profile = get_qemu_profile(machine.qemu_profile)
+    choices = ", ".join(ALLOWED_ROOTFS_IMAGES[:-1]) + f", or {ALLOWED_ROOTFS_IMAGES[-1]}"
+    policy = (
+        "sd-image-argument"
+        if profile.rootfs_attachment == "sd"
+        else "virtio-image-argument"
+    )
+    return {
+        "rootfs_policy": policy,
+        "default_image": _configured_rootfs_image(paths),
+        "allowed_images": list(ALLOWED_ROOTFS_IMAGES),
+        "image_argument": f"optional rootfs image name: {choices}",
+    }
 
 
 def _qemu_smoke_rootfs_argument(paths, machine, rootfs_image):
-    if _qemu_profile_accepts_rootfs_image(machine.qemu_profile):
-        image_name = rootfs_image or _configured_rootfs_image(paths)
-        if image_name not in ALLOWED_ROOTFS_IMAGES:
-            choices = ", ".join(ALLOWED_ROOTFS_IMAGES)
-            raise SmartBuildError(
-                "DEPLOY", f"unsupported rootfs image {image_name!r}; expected one of: {choices}"
-            )
-        image = paths.images_dir / image_name
-        if not image.is_file():
-            raise SmartBuildError("DEPLOY", f"missing rootfs image: {image}")
-        smoke_image_name = _prepare_qemu_smoke_rootfs_copy(paths, image, image_name)
-        return [smoke_image_name], [paths.images_dir / smoke_image_name]
-    raise SmartBuildError("CONFIG", f"unsupported qemu profile {machine.qemu_profile!r}")
+    get_qemu_profile(machine.qemu_profile)
+    image_name = rootfs_image or _configured_rootfs_image(paths)
+    if image_name not in ALLOWED_ROOTFS_IMAGES:
+        choices = ", ".join(ALLOWED_ROOTFS_IMAGES)
+        raise SmartBuildError(
+            "DEPLOY", f"unsupported rootfs image {image_name!r}; expected one of: {choices}"
+        )
+    image = paths.images_dir / image_name
+    if not image.is_file():
+        raise SmartBuildError("DEPLOY", f"missing rootfs image: {image}")
+    smoke_image_name = _prepare_qemu_smoke_rootfs_copy(paths, image, image_name)
+    return [smoke_image_name], [paths.images_dir / smoke_image_name]
 
 
 def _prepare_qemu_smoke_rootfs_copy(paths, image, image_name):
     smoke_image = paths.images_dir / f"qemu-smoke-{image_name}"
     shutil.copy2(image, smoke_image)
     return smoke_image.name
-
-
-def _qemu_profile_accepts_rootfs_image(profile):
-    return profile in {"virt-aarch64", "virt-riscv64", "vexpress-a9"}
 
 
 def _configured_rootfs_image(paths):
@@ -286,27 +351,13 @@ def _configured_rootfs_format(paths):
 
 def _configured_build_values(paths):
     defconfig = board_defconfig_path(paths.root, paths.machine)
-    values = load_defconfig(defconfig) if defconfig.exists() else {}
+    if defconfig.exists():
+        return load_machine_config(paths.root, paths.machine)
+    values = {}
     workspace_values = load_workspace_config(paths.root)
     if workspace_values.get("MACHINE") == paths.machine:
         values.update(workspace_values)
     return values
-
-
-def _aarch64_bootargs(rootfs_format):
-    filesystem = _rootfs_driver(rootfs_format, "virt-aarch64")
-    return (
-        "console=ttyAMA0 earlycon cma=8M coherent_pool=2M "
-        f"root=vda0 rootfstype={filesystem} rootwait rw"
-    )
-
-
-def _riscv64_bootargs(rootfs_format):
-    filesystem = _rootfs_driver(rootfs_format, "virt-riscv64")
-    return (
-        "console=ttyS0 earlycon=sbi cma=8M coherent_pool=2M "
-        f"root=vda0 rootfstype={filesystem} rootwait rw"
-    )
 
 
 def _rootfs_driver(rootfs_format, profile):
@@ -364,13 +415,12 @@ def _write_qemu_script(script, command, machine, default_image=DEFAULT_ROOTFS_IM
 
 
 def _script_text(command, machine, default_image=DEFAULT_ROOTFS_IMAGE):
-    if _qemu_profile_accepts_rootfs_image(machine.qemu_profile):
-        return _virt_script_text(command, default_image, machine)
-    raise SmartBuildError("CONFIG", f"unsupported qemu profile {machine.qemu_profile!r}")
+    get_qemu_profile(machine.qemu_profile)
+    return _virt_script_text(command, default_image, machine)
 
 
 def _virt_script_text(command, default_image, machine):
-    supports_tree = machine.qemu_profile in VIRT_PROFILES
+    supports_tree = qemu_profile_has_devicetree(machine.qemu_profile)
     tree_usage = " [--dtb FILE|--auto-dtb] [--append TEXT]" if supports_tree else ""
     default_dtb = '"${SCRIPT_DIR}/images/devicetree.dtb"' if getattr(machine, "devicetree_source", None) else "''"
     bootargs = command[command.index("-append") + 1] if supports_tree else ""

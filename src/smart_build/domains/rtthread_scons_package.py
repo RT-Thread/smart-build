@@ -5,7 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from ..cache import path_record
-from ..config import load_defconfig, load_workspace_config, resolve_rootfs_selection
+from ..config import load_machine_config, resolve_package_build_mode
 from ..env_packages import (
     EnvPackages,
     read_env_package_state,
@@ -22,10 +22,11 @@ from ..rtthread_scons import (
     select_linkage,
     write_package_config,
 )
-from ..tasks import Task
+from ..engine.tasks import Task
 from .smart_sdk import smart_sdk_dir
 from .sources import RT_THREAD_TASK_ID
 from .toolchain import resolve_toolchain, toolchain_task_fields
+from .binary_checks import verify_binary_architecture, verify_library_output_architecture
 
 
 GENERATED_SOURCE_ENTRIES = frozenset(
@@ -146,6 +147,7 @@ def rtthread_scons_package_task(
         ),
         cache_extra={
             **fields["cache_extra"],
+            "config": _package_config_values(paths),
             "commands": [pyconfig_command, package_command],
             "env_packages": packages.manifest_record(),
             "selection_symbol": config.selection_symbol,
@@ -292,7 +294,7 @@ def _make_env_packages_executor(
         _validate_environment_sources(sdk_dir, rtt_root)
         _replace_source_copy(config.source_dir, isolated_source)
         _replace_directory(build_dir)
-        values = _package_config_values(paths)
+        values = dict(task.cache_extra["config"])
         symbols = write_package_config(
             config_path,
             metadata,
@@ -455,16 +457,12 @@ def _run_required_command(task, command, cwd, env, runner, log, label):
 def _effective_linkage(paths):
     if not board_defconfig_path(paths.root, paths.machine).is_file():
         return "mixed"
-    return resolve_rootfs_selection(paths.root, paths.machine).build_mode or "mixed"
+    return resolve_package_build_mode(paths.root, paths.machine)
 
 
 def _package_config_values(paths):
     path = board_defconfig_path(paths.root, paths.machine)
-    values = load_defconfig(path) if path.is_file() else {}
-    workspace = load_workspace_config(paths.root)
-    if workspace.get("MACHINE") == paths.machine:
-        values.update(workspace)
-    return values
+    return load_machine_config(paths.root, paths.machine) if path.is_file() else {}
 
 
 def _source_inputs(source_dir):
@@ -582,15 +580,13 @@ def _default_mode(path):
 
 
 def _architecture_checks(toolchain, outputs, staged_dir, runner, workdir, env, log):
-    from .package import _verify_binary_architecture, _verify_library_output_architecture
-
     checks = []
     for output in outputs:
         path = f"/{output.relative_to(staged_dir).as_posix()}"
         if path.endswith(".a"):
-            checks.append(_verify_library_output_architecture(toolchain, output, runner, workdir, env, log))
+            checks.append(verify_library_output_architecture(toolchain, output, runner, workdir, env, log))
         elif _is_shared_library(path) or "/bin/" in path or "/sbin/" in path:
-            checks.append(_verify_binary_architecture(toolchain, output, runner, workdir, env, log))
+            checks.append(verify_binary_architecture(toolchain, output, runner, workdir, env, log))
     return checks
 
 

@@ -10,7 +10,7 @@ from ..errors import SmartBuildError
 from ..package_metadata import package_description_path
 from ..package_extensions import load_package_extension
 from ..paths import rootfs_description_path, validate_safe_name
-from ..tasks import Task
+from ..engine.tasks import Task
 from .toolchain import resolve_toolchain, toolchain_task_fields
 
 

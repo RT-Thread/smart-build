@@ -2,10 +2,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from ..cache import path_record
-from ..config import load_defconfig
+from ..config import load_machine_config
 from ..configure import (
     ConfigurationSpec,
     ConfigurationSync,
@@ -20,8 +21,7 @@ from ..env_packages import (
 )
 from ..errors import SmartBuildError
 from ..machines import load_machine
-from ..paths import board_defconfig_path, board_kernel_overlay_dir
-from ..tasks import Task
+from ..engine.tasks import Task
 from .sources import RT_THREAD_TASK_ID
 from .toolchain import toolchain_task_fields
 
@@ -151,7 +151,6 @@ def _make_package_executor(context, packages, commands, command_runner):
         _copy_defconfig(context["defconfig"], context["bsp"] / ".config", log)
         env = packages.environment(_kernel_env(task.env))
         env["BSP_DIR"] = str(context["bsp"])
-        completed = _run_commands(task, commands[:1], context["bsp"], env, runner, log)
         removed = _remove_unrecorded_kernel_packages(
             context["bsp"],
             read_recorded_env_package_paths(
@@ -162,8 +161,11 @@ def _make_package_executor(context, packages, commands, command_runner):
             "before-update",
             log,
         )
+        completed = _run_commands(task, commands[:1], context["bsp"], env, runner, log)
         completed.extend(_run_commands(task, commands[1:], context["bsp"], env, runner, log))
-        validate_package_update_output(completed[-1])
+        _restore_kernel_package_config(context, log)
+        _regenerate_rtconfig(context, task, env, runner, log)
+        validate_package_update_output(completed[0])
         package_state = _read_package_state(context["bsp"])
         removed.extend(
             _remove_unrecorded_kernel_packages(
@@ -219,14 +221,15 @@ def _make_kernel_executor(context, commands, command_runner):
 def _resolve_kernel_context(paths):
     source = paths.root / "rt-thread"
     machine = load_machine(paths.root, paths.machine)
-    config_values = load_defconfig(board_defconfig_path(paths.root, paths.machine))
+    config_values = load_machine_config(paths.root, paths.machine)
     defconfig = machine.kernel_defconfig
     bsp = source / "bsp" / _kernel_bsp(paths, config_values, machine)
     return {
         "source": source,
         "bsp": bsp,
         "defconfig": defconfig,
-        "overlay_dir": board_kernel_overlay_dir(paths.root, paths.machine),
+        # Chip overlay first, then the board overlay so boards can override.
+        "overlay_dirs": machine.kernel_overlay_dirs(),
     }
 
 
@@ -243,9 +246,8 @@ def _validate_kernel_context(context):
 
 
 def _kernel_bsp(paths, config_values, machine):
-    config_bsp = config_values.get("BSP", "").strip()
-    if not config_bsp:
-        raise SmartBuildError("CONFIG", f"machine defconfig missing BSP: {paths.machine}")
+    # BSP is board/chip metadata; a defconfig value is only a consistency check.
+    config_bsp = config_values.get("BSP", "").strip() or machine.bsp
     if config_bsp != machine.bsp:
         raise SmartBuildError(
             "CONFIG",
@@ -265,22 +267,81 @@ def _copy_defconfig(source, destination, log):
     log.write(f"copied defconfig: {source} -> {destination}\n")
 
 
-def _apply_machine_overlays(context, log):
-    overlay_dir = context["overlay_dir"]
-    manifest = _overlay_manifest(context)
-    if not overlay_dir.is_dir():
-        return manifest
+def _restore_kernel_package_config(context, log):
+    """Keep Env package selections after SCons normalizes the BSP config."""
+    config_path = context["bsp"] / ".config"
+    defconfig = context["defconfig"]
+    managed_prefixes = ("CONFIG_PKG_", "CONFIG_RT_USING_DFS_")
 
-    sources = sorted(path for path in overlay_dir.rglob("*") if path.is_file())
-    for source in sources:
-        relative = source.relative_to(overlay_dir)
-        if relative.parts and relative.parts[0] == "packages":
-            raise SmartBuildError(
-                "CONFIG",
-                f"kernel overlay must not modify Env-managed packages: {source}",
-            )
-    for source in sources:
-        relative = source.relative_to(overlay_dir)
+    def config_key(line):
+        text = line.strip()
+        if text.startswith("CONFIG_"):
+            return text.split("=", 1)[0]
+        if text.startswith("# CONFIG_") and text.endswith(" is not set"):
+            return text[2 : -len(" is not set")]
+        return None
+
+    package_lines = []
+    for line in defconfig.read_text(encoding="utf-8").splitlines():
+        key = config_key(line)
+        if key and key.startswith(managed_prefixes):
+            package_lines.append(line)
+
+    current_lines = config_path.read_text(encoding="utf-8").splitlines()
+    current_lines = [
+        line
+        for line in current_lines
+        if not (config_key(line) or "").startswith(managed_prefixes)
+    ]
+    config_path.write_text("\n".join([*current_lines, *package_lines]) + "\n", encoding="utf-8")
+    log.write(f"restored Env package config: {config_path}\n")
+
+
+def _regenerate_rtconfig(context, task, env, runner, log):
+    utility = context["source"] / "tools" / "env_utility.py"
+    if not utility.is_file():
+        return
+    command = (
+        sys.executable,
+        "-c",
+        "from env_utility import mk_rtconfig; mk_rtconfig('.config')",
+    )
+    command_env = dict(env)
+    pythonpath = str(utility.parent)
+    existing = command_env.get("PYTHONPATH")
+    command_env["PYTHONPATH"] = (
+        pythonpath if not existing else f"{pythonpath}{os.pathsep}{existing}"
+    )
+    completed = runner(list(command), cwd=context["bsp"], env=command_env)
+    _write_completed_command(log, command, context["bsp"], completed)
+    if completed.returncode != 0:
+        raise SmartBuildError(
+            "BUILD",
+            f"task {task.id} failed to regenerate rtconfig.h: exit code "
+            f"{completed.returncode} log={task.log_path}",
+        )
+
+
+def _overlay_sources(context):
+    """Return (relative, source) pairs; later directories override earlier ones."""
+    chosen = {}
+    for overlay_dir in context["overlay_dirs"]:
+        if not overlay_dir.is_dir():
+            continue
+        for source in sorted(path for path in overlay_dir.rglob("*") if path.is_file()):
+            relative = source.relative_to(overlay_dir)
+            if relative.parts and relative.parts[0] == "packages":
+                raise SmartBuildError(
+                    "CONFIG",
+                    f"kernel overlay must not modify Env-managed packages: {source}",
+                )
+            chosen[relative] = source
+    return [(relative, chosen[relative]) for relative in sorted(chosen)]
+
+
+def _apply_machine_overlays(context, log):
+    manifest = _overlay_manifest(context)
+    for relative, source in _overlay_sources(context):
         destination = context["bsp"] / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -296,20 +357,18 @@ def _apply_machine_overlays(context, log):
 
 
 def _overlay_inputs(context):
-    overlay_dir = context["overlay_dir"]
-    if not overlay_dir.is_dir():
-        return []
-    return sorted(path for path in overlay_dir.rglob("*") if path.is_file())
+    return [source for _, source in _overlay_sources(context)]
 
 
 def _overlay_manifest(context):
-    return {"source_dir": str(context["overlay_dir"]), "files": []}
+    dirs = [str(path) for path in context["overlay_dirs"]]
+    return {"source_dir": dirs[-1] if dirs else None, "source_dirs": dirs, "files": []}
 
 
 def _package_commands(bsp, packages):
     return (
-        ("scons", "--pyconfig-silent", "-C", str(bsp)),
         (str(packages.command), "--force-update"),
+        ("scons", "--pyconfig-silent", "-C", str(bsp)),
     )
 
 

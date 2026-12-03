@@ -24,7 +24,6 @@ def run_doctor(paths, machine=None):
     env_packages = EnvPackages.discover().validate()
     checks = [
         _check_python(),
-        _check_host_tool(metadata.qemu_binary),
         _check_host_tool("scons"),
         _check_host_tool("make"),
         _check_host_tool("cmake"),
@@ -32,6 +31,8 @@ def run_doctor(paths, machine=None):
         DoctorCheck("env-pkgs", str(env_packages.command), str(env_packages.command)),
         DoctorCheck("env-package-index", str(env_packages.index), str(env_packages.index)),
     ]
+    if metadata.qemu_binary:
+        checks.insert(1, _check_host_tool(metadata.qemu_binary))
     if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
         checks.extend((_check_host_tool("cpp"), _check_host_tool("dtc")))
     try:
@@ -47,6 +48,10 @@ def run_doctor(paths, machine=None):
         ) from exc
     checks.append(DoctorCheck("toolchain", str(toolchain.root)))
     checks.append(_check_rt_thread_bsp(paths, metadata))
+    if metadata.sdcard_image_type:
+        from .domains.sdcard import get_sdcard_backend
+
+        checks.extend(get_sdcard_backend(metadata.sdcard_image_type).doctor_checks(paths, metadata))
     checks.append(_check_build_directory(paths))
     return checks
 
@@ -55,12 +60,30 @@ def toolchain_manifest_record(machine=None):
     return resolve_toolchain(machine=machine).manifest_record()
 
 
-def host_tools_record(machine=None):
+def host_tools_record(machine=None, required=True):
     metadata = _resolve_machine_metadata(None, machine)
+    if not required:
+        names = ["scons", "make", "cmake", "mke2fs"]
+        if metadata.qemu_binary:
+            names.append(metadata.qemu_binary)
+        if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
+            # Custom DTS builds shell out to cpp/dtc; keep recording them even
+            # though optional discovery must not fail when they are absent.
+            names.extend(("cpp", "dtc"))
+        checks = [_check_python()]
+        for name in names:
+            try:
+                checks.append(_check_host_tool(name))
+            except SmartBuildError:
+                pass
+        packages = EnvPackages.discover()
+        for name, path in (("env-pkgs", packages.command), ("env-package-index", packages.index)):
+            if path.exists():
+                checks.append(DoctorCheck(name, str(path), str(path)))
+        return host_tools_from_checks(checks)
     env_packages = EnvPackages.discover().validate()
     checks = [
         _check_python(),
-        _check_host_tool(metadata.qemu_binary),
         _check_host_tool("scons"),
         _check_host_tool("make"),
         _check_host_tool("cmake"),
@@ -68,6 +91,8 @@ def host_tools_record(machine=None):
         DoctorCheck("env-pkgs", str(env_packages.command), str(env_packages.command)),
         DoctorCheck("env-package-index", str(env_packages.index), str(env_packages.index)),
     ]
+    if metadata.qemu_binary:
+        checks.insert(1, _check_host_tool(metadata.qemu_binary))
     if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
         checks.extend((_check_host_tool("cpp"), _check_host_tool("dtc")))
     return host_tools_from_checks(checks)

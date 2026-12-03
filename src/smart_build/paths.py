@@ -4,6 +4,12 @@ from pathlib import Path
 from .errors import SmartBuildError
 
 
+# Keep workspaces created before the K230 board name was unified usable.
+MACHINE_ALIASES = {
+    "k230d-canmv-atk-dnk230d": "k230",
+}
+
+
 def project_root():
     for candidate in Path(__file__).resolve().parents:
         if (candidate / "pyproject.toml").is_file() and (candidate / "smart-build").is_file():
@@ -26,7 +32,7 @@ class BuildPaths:
 
     @classmethod
     def for_machine(cls, machine, root=None):
-        machine_name = _validate_machine(machine)
+        machine_name = canonical_machine_name(machine)
         root_path = Path(root) if root is not None else project_root()
         machine_dir = root_path / "build" / machine_name
         return cls(
@@ -62,7 +68,7 @@ class BuildPaths:
 
 
 def board_dir(root, machine):
-    machine_name = validate_safe_name(machine, "machine")
+    machine_name = canonical_machine_name(machine)
     return Path(root) / "boards" / machine_name
 
 
@@ -74,8 +80,16 @@ def board_defconfig_path(root, machine):
     return board_dir(root, machine) / "defconfig"
 
 
-def board_kernel_overlay_dir(root, machine):
-    return board_dir(root, machine) / "kernel-overlay"
+def chip_dir(root, chip):
+    return Path(root) / "chips" / validate_safe_name(chip, "chip")
+
+
+def chip_description_path(root, chip):
+    return chip_dir(root, chip) / "chip.yaml"
+
+
+def toolchain_description_path(root, toolchain):
+    return Path(root) / "toolchains" / f"{validate_safe_name(toolchain, 'toolchain')}.yaml"
 
 
 def rootfs_dir(root, rootfs):
@@ -88,7 +102,12 @@ def rootfs_description_path(root, rootfs):
 
 
 def _validate_machine(machine):
-    return validate_safe_name(machine, "machine")
+    return canonical_machine_name(machine)
+
+
+def canonical_machine_name(machine):
+    name = validate_safe_name(machine, "machine")
+    return MACHINE_ALIASES.get(name, name)
 
 
 def validate_safe_name(value, label):

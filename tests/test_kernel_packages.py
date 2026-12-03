@@ -124,13 +124,14 @@ def test_kernel_package_task_updates_env_packages_before_build(tmp_path):
     assert package_task.deps == ("toolchain:check", "source:rt-thread")
     assert kernel_task.id == KERNEL_TASK_ID
     assert kernel_task.deps == (KERNEL_PACKAGE_TASK_ID,)
-    assert calls[0][0] == ["scons", "--pyconfig-silent", "-C", str(bsp)]
-    assert calls[1][0] == [str(packages.command), "--force-update"]
-    assert calls[1][1] == bsp
-    assert calls[1][2]["ENV_ROOT"] == str(packages.env_root)
-    assert (bsp / ".config").read_text(encoding="utf-8") == (
-        paths.root / "boards" / paths.machine / "kernel_defconfig"
-    ).read_text(encoding="utf-8")
+    assert calls[0][0] == [str(packages.command), "--force-update"]
+    assert calls[1][0] == ["scons", "--pyconfig-silent", "-C", str(bsp)]
+    assert calls[0][1] == bsp
+    assert calls[0][2]["ENV_ROOT"] == str(packages.env_root)
+    config = (bsp / ".config").read_text(encoding="utf-8")
+    assert "CONFIG_PKG_USING_LWEXT4=y" in config
+    assert 'CONFIG_PKG_LWEXT4_PATH="/packages/system/lwext4"' in config
+    assert 'CONFIG_PKG_LWEXT4_VER="v2.0.0-dfsv2"' in config
     assert package_task.outputs[0].is_file()
     record = package_task.manifest_fields["kernel_packages"]["packages"][0]
     assert record["name"] == "LWEXT4"
@@ -363,7 +364,7 @@ def test_kernel_package_task_does_not_remove_with_invalid_old_state(tmp_path):
         task.executor(task, io.StringIO())
 
     assert stale.is_dir()
-    assert calls == [["scons", "--pyconfig-silent", "-C", str(bsp)]]
+    assert calls == []
 
 
 def test_kernel_package_task_rejects_state_mismatch(tmp_path):
@@ -396,15 +397,14 @@ def test_kernel_build_rejects_overlay_into_env_packages(tmp_path):
     def unexpected_runner(command, cwd, env):
         raise AssertionError(f"unexpected command: {command}")
 
-    kernel_task = kernel_tasks(
-        paths,
-        toolchain=_Toolchain(),
-        command_runner=unexpected_runner,
-        env_packages=packages,
-    )[1]
-
+    # The overlay is validated while planning, before any executable task exists.
     with pytest.raises(SmartBuildError, match="must not modify Env-managed packages") as error:
-        kernel_task.executor(kernel_task, io.StringIO())
+        kernel_tasks(
+            paths,
+            toolchain=_Toolchain(),
+            command_runner=unexpected_runner,
+            env_packages=packages,
+        )
 
     assert error.value.code == "CONFIG"
     assert not (bsp / "packages" / "example.c").exists()

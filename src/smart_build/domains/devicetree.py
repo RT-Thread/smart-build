@@ -15,7 +15,13 @@ from ..tasks import Task
 DEVICETREE_TASK_ID = "devicetree:build"
 CUSTOM_DTB_NAME = "devicetree.dtb"
 QEMU_DTB_NAME = "qemu.dtb"
-VIRT_PROFILES = {"virt-aarch64", "virt-riscv64"}
+
+
+def _profile_has_devicetree(machine):
+    # Lazy import: qemu.py imports this module.
+    from .qemu import qemu_profile_has_devicetree
+
+    return qemu_profile_has_devicetree(machine.qemu_profile)
 
 
 def output_path(paths, name, suffix):
@@ -147,7 +153,7 @@ def dump_qemu_tree(paths, output_name=QEMU_DTB_NAME, bootargs=None):
     from .qemu import _configured_rootfs_format, qemu_command
 
     machine = load_machine(paths.root, paths.machine)
-    if machine.qemu_profile not in VIRT_PROFILES:
+    if not _profile_has_devicetree(machine):
         raise SmartBuildError("CONFIG", "device tree dump requires a QEMU virt profile")
     output = output_path(paths, output_name, ".dtb")
     command = qemu_command(machine, _configured_rootfs_format(paths), dtb=False, bootargs=bootargs)
@@ -191,7 +197,7 @@ def devicetree_task(paths, machine=None):
             _tool("cpp")
             _tool("dtc")
     else:
-        if machine.qemu_profile not in VIRT_PROFILES:
+        if not _profile_has_devicetree(machine):
             raise SmartBuildError("CONFIG", "automatic device tree requires a QEMU virt profile")
         _tool(machine.qemu_binary)
     record = {
@@ -218,7 +224,7 @@ def devicetree_task(paths, machine=None):
 
     return Task(
         id=DEVICETREE_TASK_ID, domain="devicetree", action="build",
-        inputs=[paths.root / "boards" / paths.machine / "board.yaml", *([source] if source else [])],
+        inputs=[*machine.description_paths, *([source] if source else [])],
         outputs=[output], workdir=paths.work_dir / "devicetree", run_class="serial",
         cache_policy="never", log_path=paths.logs_dir / "devicetree-build.log",
         executor=executor, manifest_fields={"devicetree": record},

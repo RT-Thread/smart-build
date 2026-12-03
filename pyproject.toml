@@ -14,7 +14,7 @@ smart-build = "smart_build.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-packages = ["smart_build", "smart_build.domains"]
+packages = ["smart_build", "smart_build.domains", "smart_build.engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

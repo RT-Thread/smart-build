@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..cache import path_record
 from ..errors import SmartBuildError
-from ..tasks import Task
+from ..engine.tasks import Task
 from .ipkg import install_ipkg
 from .toolchain import resolve_toolchain, toolchain_task_fields
 
@@ -55,7 +55,6 @@ def rootfs_stage_task(paths, package_tasks, toolchain=None, base_rootfs_task=Non
             paths,
             rootfs_dir,
             manifest_path,
-            package_records,
             runtime_libs,
             resolved_toolchain,
             base_rootfs,
@@ -85,7 +84,7 @@ def rootfs_stage_task(paths, package_tasks, toolchain=None, base_rootfs_task=Non
     )
 
 
-def _make_rootfs_executor(paths, rootfs_dir, manifest_path, package_records, runtime_libs, toolchain, base_rootfs=None):
+def _make_rootfs_executor(paths, rootfs_dir, manifest_path, runtime_libs, toolchain, base_rootfs=None):
     def executor(task, log):
         _validate_staging_target(paths, rootfs_dir)
         if rootfs_dir.exists() or rootfs_dir.is_symlink():
@@ -117,12 +116,19 @@ def _make_rootfs_executor(paths, rootfs_dir, manifest_path, package_records, run
             log.write(f"installed runtime library: {source} -> {destination}\n")
 
         package_entries = []
-        for package in package_records:
+        for package in task.manifest_fields["rootfs"]["packages"]:
             source = Path(package["file"])
             if not source.is_file():
                 raise SmartBuildError("ROOTFS", f"ipkg package not found: {source}")
-            records = install_ipkg(source, rootfs_dir)
-            package["checksum"] = path_record(source).get("sha256")
+            records = install_ipkg(
+                source,
+                rootfs_dir,
+                replace_busybox_applets=base_rootfs is not None,
+                runtime_only=True,
+            )
+            record = path_record(source)
+            package["checksum"] = record.get("sha256")
+            package["content_sha256"] = record.get("content_sha256")
             for record in records:
                 source_map[record["path"]] = record
                 package_entries.append(record)
