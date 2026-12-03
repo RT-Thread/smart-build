@@ -9,7 +9,7 @@ from .cache import Cache
 from .config import DEFAULT_MACHINE, load_defconfig, load_workspace_config, use_configuration
 from .configure import configure_target
 from .doctor import host_tools_record, run_doctor, toolchain_manifest_record
-from .domains.qemu import ALLOWED_ROOTFS_IMAGES, run_qemu_smoke
+from .domains.qemu import ALLOWED_ROOTFS_IMAGES, machine_has_optional_qemu, qemu_support_problem, run_qemu_smoke
 from .domains.devicetree import convert_tree, dump_qemu_tree
 from .domains.toolchain import (
     install_toolchain,
@@ -264,7 +264,8 @@ def _graph_tasks(machine, paths):
     if (
         defconfig.exists()
         and load_defconfig(defconfig).get("ROOTFS") == "none"
-        and metadata.qemu_profile
+        and machine_has_optional_qemu(metadata)
+        and not qemu_support_problem(metadata)
     ):
         return tasks_for_target("qemu-script", machine, paths, resolve_real=False)
     return tasks_for_target("all", machine, paths, resolve_real=False)
@@ -314,10 +315,10 @@ def _run_qemu_smoke(args):
     machine = _selected_machine(args)
     paths = BuildPaths.for_machine(machine)
     metadata = load_machine(paths.root, machine)
-    if not metadata.qemu_profile:
+    problem = qemu_support_problem(metadata)
+    if problem:
         raise SmartBuildError(
-            "CONFIG",
-            f"machine {machine} does not provide QEMU metadata; qemu-smoke is unavailable",
+            "CONFIG", f"machine {machine} {problem}; qemu-smoke is unavailable"
         )
     log_path = run_qemu_smoke(
         paths,

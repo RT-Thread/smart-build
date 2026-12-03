@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..config import DEFAULT_ROOTFS_IMAGE_FORMAT, load_machine_config, load_workspace_config
 from ..errors import SmartBuildError
-from ..machines import load_machine
+from ..machines import DEFAULT_QEMU_ROLE, load_machine
 from ..paths import board_defconfig_path
 from ..engine.tasks import Task
 from .devicetree import CUSTOM_DTB_NAME, DEVICETREE_TASK_ID, validate_dtb
@@ -111,6 +111,35 @@ def get_qemu_profile(profile_name):
     if profile is None:
         raise SmartBuildError("CONFIG", f"unsupported qemu profile {profile_name!r}")
     return profile
+
+
+def qemu_support_problem(machine):
+    """Return why QEMU targets are unavailable, or None when they are usable.
+
+    A board is QEMU-capable only when it declares the full metadata triple and
+    the named profile is actually implemented in QEMU_PROFILES. Declaring a
+    profile without implementing it is a board metadata bug, but it must not
+    break builds that do not ask for QEMU.
+    """
+    missing = [
+        field
+        for field in ("qemu_binary", "qemu_profile", "qemu_machine")
+        if not getattr(machine, field, None)
+    ]
+    if missing:
+        return "does not provide QEMU metadata"
+    if getattr(machine, "qemu_profile", None) not in QEMU_PROFILES:
+        return f"declares unimplemented QEMU profile {machine.qemu_profile!r}"
+    return None
+
+
+def machine_supports_qemu(machine):
+    return qemu_support_problem(machine) is None
+
+
+def machine_has_optional_qemu(machine):
+    """True when QEMU support is an add-on for a physical board."""
+    return getattr(machine, "qemu_role", DEFAULT_QEMU_ROLE) == "emulation"
 
 
 def qemu_profile_has_devicetree(profile_name):
