@@ -64,7 +64,8 @@ RT-Thread，内核随后在 `rt_hw_mem_setup_early` 因 `pv_offset` 未对齐而
 QEMU 将内核直接装入 `0x08200000`，K230D BSP 则按物理起始地址 `0x00020000`
 链接。该机型也没有 SDHCI 总线，用 `-initrd` 装入的 ext4 镜像不是块设备，
 无法满足内核对 `sd0p0` 根分区的挂载需求。请使用 SD 卡镜像和真实硬件验证
-启动与 rootfs 运行。
+启动与 rootfs 运行。如果将来新增 K230 的 QEMU profile，该板卡应以
+`qemu.role: emulation` 声明，使这项附加能力不进入硬件构建流程。
 
 QEMU 板卡的内核 defconfig 会启用 RT-Thread lwext4 软件包并选择 `latest`，
 当前解析到 v2.2 发布版本。通过 `smart-build configure kernel` 可以更改版本；

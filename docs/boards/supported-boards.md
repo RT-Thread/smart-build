@@ -73,7 +73,9 @@ loads the kernel at `0x08200000`, while the K230D BSP links it for a physical
 start at `0x00020000`. This QEMU model also has no SDHCI bus, so an ext4 image
 loaded with `-initrd` is not a block device and cannot satisfy the kernel's
 `sd0p0` rootfs mount. Use the SD-card image and real hardware to verify boot
-and rootfs operation.
+and rootfs operation. If a future K230 QEMU profile is added, the board would
+declare it with `qemu.role: emulation` so the add-on never becomes part of the
+hardware build.
 
 The QEMU boards' kernel defconfigs enable the RT-Thread lwext4 package and select `latest`,
 which currently resolves to the v2.2 release. Change the version through
