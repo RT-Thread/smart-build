@@ -930,3 +930,16 @@ def test_repository_webnet_example_runs_real_scons_pyconfig(tmp_path):
     assert '#define WEBNET_ROOT "/webnet"' in package_header
     assert '#define PKG_WEBNET_VER "v2.0.3"' in package_header
     assert (isolated / "rtconfig.h").is_file()
+
+
+def test_package_tasks_fingerprint_central_arch_table(tmp_path):
+    paths, _package_dir, _source_dir, env_packages = _project(tmp_path)
+
+    tasks = package_task(paths, "demo", toolchain=_Toolchain(), env_packages=env_packages)
+
+    build_task = tasks[0]
+    arches = paths.root / "src" / "smart_build" / "arches.py"
+    if not arches.is_file():
+        arches = Path(__file__).resolve().parents[1] / "src" / "smart_build" / "arches.py"
+    assert arches in build_task.implementation_inputs
+    assert any(path.name == "ament_package.py" for path in build_task.implementation_inputs)

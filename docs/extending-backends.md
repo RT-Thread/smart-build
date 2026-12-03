@@ -53,11 +53,19 @@ Published result metadata must be JSON-serializable.
 
 Declare every consumed source, configuration, tool identity, and environment value
 in task inputs or `cache_extra`. Use `implementation_inputs` for imported recipe
-helpers and `recipe_version` for explicit recipe changes. Input links include their
-referenced content. Output validation defaults to content fingerprints; the
-`exists` policy is limited to intentionally mutable preparation trees. Trusted
-executors are not sandboxed: shared downloads and RT-Thread source operations
-remain domain-managed resources and require their own validation.
+helpers and `recipe_version` for explicit recipe changes. Executor call defaults
+are part of the recipe fingerprint: pass a parameterised value as a default
+argument (`def executor(task, log, payload=value)`) so changing it invalidates the
+cache. Values reachable only through mutable closure state are not fingerprinted.
+Input links include
+their referenced content, and directory outputs record nested symlink referents.
+Report run-only facts such as reuse flags through `provenance_fields` (dotted
+`manifest_fields` paths); those fields stay in the manifest but are dropped from
+cache signatures so an unchanged rebuild still hits. Output validation defaults
+to content fingerprints; the `exists` policy is limited to intentionally mutable
+preparation trees. Trusted executors are not sandboxed: shared downloads and
+RT-Thread source operations remain domain-managed resources and require their
+own validation.
 
 Keep legacy domain manifest sections where applicable. Additional metadata is
 aggregated under `extensions[section][task_id]`. The generic writer rejects

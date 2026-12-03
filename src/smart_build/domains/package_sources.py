@@ -110,6 +110,7 @@ def package_source_task(paths, name, description, command_runner=None):
         executor=_make_source_executor(config, command_runner),
         cache_extra={"source": dict(manifest)},
         manifest_fields={"source": manifest},
+        provenance_fields=("source.reused",),
     )
 
 

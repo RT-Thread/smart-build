@@ -42,11 +42,18 @@ until its build implementation demonstrates the resulting artifact change.
 ## Cache and manifest
 
 The versioned cache validates declared inputs, referenced input symlink content,
-recipe implementations, dependency result metadata, and output fingerprints.
-Output modifications cause a rebuild by default. BusyBox preparation explicitly
-uses existence-only output validation because compilation mutates its working
-tree; this exception does not apply to compiled artifacts. Cache policies marked
-`never` always execute. Old formats are ignored and rebuilt automatically.
+recipe implementations (including executor call defaults), dependency result
+metadata, and output fingerprints. Directory outputs also record what their
+nested symlinks refer to, so corrupting a referent outside the directory forces
+a rebuild. Run provenance such as `reused` or BusyBox's `download`/`local`
+source is kept out of signatures: it describes how the run obtained an input,
+not which bytes the artifact was built from. BusyBox build fingerprints the
+reference `conf/def_config` instead of the generated `source/.config`, which
+`make oldconfig` rewrites during the build. Output modifications cause a rebuild
+by default. BusyBox preparation explicitly uses existence-only output validation
+because compilation mutates its working tree; this exception does not apply to
+compiled artifacts. Cache policies marked `never` always execute. Old formats
+are ignored and rebuilt automatically.
 
 Before a retry starts, its previous success record is removed. Successful records
 and manifests are published atomically; failed or incomplete tasks do not publish

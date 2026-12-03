@@ -95,7 +95,10 @@ class Scheduler:
                     if self.verbose:
                         self._write_task_details(task, log)
                     try:
-                        dependencies = {dep: results_by_id[dep].metadata for dep in task.deps}
+                        dependencies = {
+                            dep: self.graph.by_id[dep].cache_metadata(results_by_id[dep].metadata)
+                            for dep in task.deps
+                        }
                         cached = self.cache.read_hit(task, dependencies)
                         if cached is not None:
                             log.write("cache hit\n")
