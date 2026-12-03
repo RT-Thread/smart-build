@@ -64,16 +64,18 @@ This board has no QEMU profile, so `qemu-script` and `qemu-smoke` are not
 available for it. LCD, display, HDMI, VO, and DSI support are outside this
 board entry's scope.
 
-The standalone `./scripts/run-k230-qemu.sh` uses `~/qemu-k230` by default;
-set `QEMU_K230_DIR` for another location. It passes the built `rtthread.bin`
-to QEMU's direct kernel loader and `rootfs.img` to `-initrd`. On the installed
-QEMU 11.1.50 K230 model, OpenSBI reaches RT-Thread, but the kernel stops in
+An external K230-capable QEMU build (the `-M k230` machine is not part of
+upstream QEMU) can load the built `rtthread.bin` through QEMU's direct kernel
+loader, but it does not currently reach an RT-Thread shell. On the tested
+QEMU 11.1.50 K230 model, OpenSBI reaches RT-Thread and the kernel then stops in
 `rt_hw_mem_setup_early` with a `pv_offset` alignment assertion: direct boot
 loads the kernel at `0x08200000`, while the K230D BSP links it for a physical
-start at `0x00020000`. This QEMU model also has no SDHCI bus. The ext4 file
-loaded by `-initrd` is not a block device and cannot satisfy the kernel's
-`sd0p0` rootfs mount. Neither an RT-Thread shell nor rootfs operation is
-verified by this launcher in the current environment.
+start at `0x00020000`. This QEMU model also has no SDHCI bus, so an ext4 image
+loaded with `-initrd` is not a block device and cannot satisfy the kernel's
+`sd0p0` rootfs mount. Use the SD-card image and real hardware to verify boot
+and rootfs operation. If a future K230 QEMU profile is added, the board would
+declare it with `qemu.role: emulation` so the add-on never becomes part of the
+hardware build.
 
 The QEMU boards' kernel defconfigs enable the RT-Thread lwext4 package and select `latest`,
 which currently resolves to the v2.2 release. Change the version through

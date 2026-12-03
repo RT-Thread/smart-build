@@ -8,11 +8,14 @@ from smart_build.domains.qemu import (
     QEMU_PROFILES,
     _script_text,
     get_qemu_profile,
+    machine_has_optional_qemu,
+    machine_supports_qemu,
     qemu_command,
     qemu_profile_power_of_two,
+    qemu_support_problem,
 )
 from smart_build.errors import SmartBuildError
-from smart_build.machines import load_machine
+from smart_build.machines import Machine, load_machine
 
 
 @pytest.mark.parametrize(
@@ -283,3 +286,151 @@ def test_optional_host_tools_record_device_tree_tools(tmp_path):
 
         if which(name) is not None:
             assert name in records
+
+
+def _board_machine(**overrides):
+    fields = dict(
+        name="physical", arch="riscv64", bsp="physical", kernel_defconfig=Path("kernel_defconfig"),
+        toolchain_package="riscv64-gcc", target_triple="riscv64-linux-musleabi",
+        prefix="riscv64-linux-musleabi-", loader=None,
+        qemu_binary="qemu-system-riscv64", qemu_profile="virt-riscv64",
+        qemu_machine="virt", qemu_cpu=None,
+    )
+    fields.update(overrides)
+    return Machine(**fields)
+
+
+def test_native_board_is_the_emulated_target():
+    machine = _board_machine()
+    assert machine.qemu_role == "native"
+    assert machine_supports_qemu(machine)
+    assert not machine_has_optional_qemu(machine)
+
+
+def test_physical_board_can_declare_optional_qemu_emulation():
+    machine = _board_machine(qemu_role="emulation")
+    assert machine_supports_qemu(machine)
+    assert machine_has_optional_qemu(machine)
+
+
+@pytest.mark.parametrize("field", ["qemu_binary", "qemu_profile", "qemu_machine"])
+def test_incomplete_qemu_metadata_is_reported(field):
+    machine = _board_machine(**{field: None})
+    assert not machine_supports_qemu(machine)
+    assert "does not provide QEMU metadata" in qemu_support_problem(machine)
+
+
+def test_unimplemented_profile_is_a_problem_not_a_crash():
+    machine = _board_machine(qemu_profile="no-such-profile")
+    problem = qemu_support_problem(machine)
+    assert problem == "declares unimplemented QEMU profile 'no-such-profile'"
+    assert not machine_supports_qemu(machine)
+
+
+def test_board_metadata_rejects_unknown_qemu_role(tmp_path):
+    board = tmp_path / "boards" / "demo"
+    board.mkdir(parents=True)
+    (board / "board.yaml").write_text(
+        "schema_version: 1\nkind: board\nname: demo\nversion: 0.1.0\n"
+        "arch: riscv64\nbsp: demo\nkernel_defconfig: kernel_defconfig\n"
+        "toolchain:\n  package: demo\n  target: demo\n  prefix: demo-\n"
+        "qemu:\n  binary: qemu-system-riscv64\n  profile: virt-riscv64\n"
+        "  machine: virt\n  role: emulated-typo\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SmartBuildError, match="qemu.role must be one of"):
+        load_machine(tmp_path, "demo")
+
+
+def _write_emulation_board(root, profile):
+    board = root / "boards" / "phys"
+    board.mkdir(parents=True)
+    (board / "board.yaml").write_text(
+        "schema_version: 1\nkind: board\nname: phys\nversion: 0.1.0\n"
+        "arch: riscv64\nbsp: phys\nkernel_defconfig: kernel_defconfig\n"
+        "toolchain:\n  package: demo\n  target: riscv64-linux-musleabi\n"
+        "  prefix: riscv64-linux-musleabi-\n"
+        "qemu:\n  binary: qemu-system-riscv64\n"
+        f"  profile: {profile}\n  machine: virt\n  role: emulation\n",
+        encoding="utf-8",
+    )
+    (board / "defconfig").write_text(
+        'MACHINE="phys"\nARCH="riscv64"\nBSP="phys"\nROOTFS="basic"\n'
+        'ROOTFS_IMAGE_FORMAT="ext4"\nROOTFS_IMAGE_SIZE_MB="16"\n',
+        encoding="utf-8",
+    )
+    (board / "kernel_defconfig").write_text("", encoding="utf-8")
+
+
+def test_optional_emulation_keeps_qemu_out_of_the_all_plan(tmp_path):
+    from smart_build.paths import BuildPaths
+    from smart_build.planner import tasks_for_target
+
+    _write_emulation_board(tmp_path, "virt-riscv64")
+    machine = load_machine(tmp_path, "phys")
+    paths = BuildPaths.for_machine("phys", root=tmp_path)
+
+    task_ids = [task.id for task in tasks_for_target("all", machine, paths, resolve_real=False)]
+
+    assert "kernel:build" in task_ids
+    assert all(not task_id.startswith("qemu-") for task_id in task_ids)
+
+    # An explicit qemu-script request still works: the add-on stays available,
+    # it just is not part of the default hardware build.
+    script_ids = [
+        task.id for task in tasks_for_target("qemu-script", machine, paths, resolve_real=False)
+    ]
+    assert "qemu-script:generate" in script_ids
+
+
+def test_unimplemented_profile_does_not_break_the_main_build(tmp_path):
+    from smart_build.paths import BuildPaths
+    from smart_build.planner import tasks_for_target
+
+    _write_emulation_board(tmp_path, "no-such-profile")
+    machine = load_machine(tmp_path, "phys")
+    paths = BuildPaths.for_machine("phys", root=tmp_path)
+
+    # A typo in an optional QEMU block must never fail a hardware build.
+    task_ids = [task.id for task in tasks_for_target("all", machine, paths, resolve_real=False)]
+    assert "kernel:build" in task_ids
+    with pytest.raises(SmartBuildError, match="unimplemented QEMU profile"):
+        tasks_for_target("qemu-script", machine, paths, resolve_real=False)
+
+
+def test_doctor_treats_emulator_as_optional_for_physical_boards(tmp_path, monkeypatch):
+    from smart_build import doctor
+
+    _write_emulation_board(tmp_path, "virt-riscv64")
+    machine = load_machine(tmp_path, "phys")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+
+    checks = doctor._qemu_host_checks(machine)
+
+    assert len(checks) == 1
+    assert checks[0].name.endswith("(optional)")
+    assert "not found" in checks[0].detail
+    assert checks[0].path is None
+
+
+def test_doctor_requires_emulator_for_native_qemu_boards(monkeypatch):
+    from smart_build import doctor
+
+    machine = load_machine(Path(__file__).resolve().parents[1], "qemu-virt-riscv64")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+
+    with pytest.raises(SmartBuildError, match="required host tool not found"):
+        doctor._qemu_host_checks(machine)
+
+
+def test_host_tools_record_skips_optional_emulator(tmp_path):
+    from smart_build.doctor import host_tools_record
+
+    _write_emulation_board(tmp_path, "virt-riscv64")
+    machine = load_machine(tmp_path, "phys")
+
+    records = host_tools_record(machine=machine, required=False)
+
+    # An emulation board's main build must not require the emulator, so it is
+    # not recorded as a host tool for manifests either.
+    assert "qemu-system-riscv64" not in records

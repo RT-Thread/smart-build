@@ -9,6 +9,7 @@ kernel_defconfig: kernel_defconfig
 toolchain: aarch64-linux-musleabi
 qemu:
   binary: qemu-system-aarch64
+  role: native
   profile: virt-aarch64
   machine: virt
   cpu: max

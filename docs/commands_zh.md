@@ -169,6 +169,12 @@ manifest。
 所选镜像必须已经存在。该命令会在对应机器的构建目录下写入 QEMU 冒烟测试
 日志。
 
+`qemu-smoke` 是有意保持很薄的一层检查：只查找启动标记，并在出现已知内核故障
+标记时失败。它不验证服务或软件包是否完成初始化，因此行为验证应使用宿主侧
+pytest，以及 `tests/qemu/package_smoke.py` 中的跨板卡运行检查。使用
+`qemu.role: emulation` 的板卡可以把 `qemu-smoke` 作为可选补充执行，但它们的
+硬件镜像不依赖它，`build all` 也不会为它们生成 QEMU 任务。
+
 virt 机器默认使用 QEMU 自动生成的 DTB。板卡可以在 `board.yaml` 中声明板卡目录
 内的 `devicetree.source`（`.dts` 或 `.dtb`），并可选声明板卡目录内的
 `devicetree.include_dirs`。DTS 会先由 `cpp` 预处理，再由 `dtc` 编译为
@@ -201,6 +207,10 @@ python tests/qemu/package_smoke.py --package mc
 python tests/qemu/package_smoke.py --package busybox --package quickjs
 python tests/qemu/package_smoke.py --case mc/editor-save-and-reopen
 ```
+
+这些运行检查属于跨板卡层：同一组用例应在 `qemu-virt-riscv64` 和
+`qemu-virt-aarch64` 上都通过，以此说明所检查的行为与架构无关。在把结果视为
+最终结论前，应为每个已构建的 virt 板卡各运行一次。
 
 共用的 QEMU 串口驱动位于 `tests/qemu/package_smoke.py`，运行时用例位于
 `busybox`、`tmux`、`mc` 和 `quickjs` 各自的 `packages/<package>/tests/runtime.py`，

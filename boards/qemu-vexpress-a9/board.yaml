@@ -9,5 +9,6 @@ kernel_defconfig: kernel_defconfig
 toolchain: arm-linux-musleabi
 qemu:
   binary: qemu-system-arm
+  role: native
   profile: vexpress-a9
   machine: vexpress-a9

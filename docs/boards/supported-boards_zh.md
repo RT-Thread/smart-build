@@ -57,14 +57,15 @@ IPv4 回环接口，因此 BusyBox `ifconfig` 和本地 IPv4 socket 可以正常
 该板卡没有 QEMU profile，因此不能使用 `qemu-script` 或 `qemu-smoke`。
 LCD、display、HDMI、VO 和 DSI 不在此板卡条目的范围内。
 
-独立脚本 `./scripts/run-k230-qemu.sh` 默认使用 `~/qemu-k230`；其他目录可设置
-`QEMU_K230_DIR`。脚本把构建出的 `rtthread.bin` 交给 QEMU 直接加载，并用
-`-initrd` 装入 `rootfs.img`。当前安装的 QEMU 11.1.50 K230 机型中，OpenSBI
-可以进入 RT-Thread，但内核在 `rt_hw_mem_setup_early` 因 `pv_offset` 未对齐
-而断言：QEMU 将内核直接装入 `0x08200000`，K230D BSP 则按物理起始地址
-`0x00020000` 链接。该机型也没有 SDHCI 总线；`-initrd` 装入的 ext4 文件
-不是块设备，无法满足内核对 `sd0p0` 根分区的挂载需求。因此这份脚本在当前
-环境中尚不能验证 RT-Thread shell 或 rootfs 运行。
+外部支持 K230 的 QEMU 构建（`-M k230` 机型不在上游 QEMU 中）可以通过
+QEMU 的直接内核加载方式装入构建出的 `rtthread.bin`，但目前无法进入
+RT-Thread shell。在已测试的 QEMU 11.1.50 K230 机型中，OpenSBI 可以进入
+RT-Thread，内核随后在 `rt_hw_mem_setup_early` 因 `pv_offset` 未对齐而断言：
+QEMU 将内核直接装入 `0x08200000`，K230D BSP 则按物理起始地址 `0x00020000`
+链接。该机型也没有 SDHCI 总线，用 `-initrd` 装入的 ext4 镜像不是块设备，
+无法满足内核对 `sd0p0` 根分区的挂载需求。请使用 SD 卡镜像和真实硬件验证
+启动与 rootfs 运行。如果将来新增 K230 的 QEMU profile，该板卡应以
+`qemu.role: emulation` 声明，使这项附加能力不进入硬件构建流程。
 
 QEMU 板卡的内核 defconfig 会启用 RT-Thread lwext4 软件包并选择 `latest`，
 当前解析到 v2.2 发布版本。通过 `smart-build configure kernel` 可以更改版本；

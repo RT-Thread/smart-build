@@ -305,7 +305,8 @@ def _tasks_for_target(target, machine, paths, resolve_real, toolchain, jobs, ver
     if target == "qemu-script" and not _machine_supports_qemu(machine_metadata):
         raise SmartBuildError(
             "CONFIG",
-            f"machine {paths.machine} does not provide QEMU metadata; qemu-script is unavailable",
+            f"machine {paths.machine} {_qemu_support_problem(machine_metadata)}; "
+            "qemu-script is unavailable",
         )
     if target == "sdcard" and not _machine_supports_sdcard_image(machine_metadata):
         raise SmartBuildError(
@@ -347,7 +348,7 @@ def _tasks_for_target(target, machine, paths, resolve_real, toolchain, jobs, ver
                 and rootfs_selection is not None
                 and "busybox-rootfs:image" in rootfs_task_ids
             ),
-            real_qemu_script=(target in {"qemu-script", "all"}),
+            real_qemu_script=_include_qemu_for_target(target, machine_metadata),
             real_sdcard_image=(target in {"sdcard", "all"}),
             force_minirootfs_image=target == "minirootfs",
             jobs=jobs,
@@ -355,7 +356,7 @@ def _tasks_for_target(target, machine, paths, resolve_real, toolchain, jobs, ver
             verbose=verbose,
             include_kernel=target in {"all", "kernel", "qemu-script", "sdcard"},
             include_image=target == "all",
-            include_qemu=target in {"all", "qemu-script"},
+            include_qemu=_include_qemu_for_target(target, machine_metadata),
             include_sdcard=target in {"all", "sdcard"},
             include_rootfs=target in {"all", "rootfs", "minirootfs", "full-rootfs", "busybox-rootfs", "qemu-script", "sdcard"},
         )
@@ -394,10 +395,32 @@ def _tasks_for_target(target, machine, paths, resolve_real, toolchain, jobs, ver
 
 
 def _machine_supports_qemu(machine):
-    return all(
-        getattr(machine, field, None)
-        for field in ("qemu_binary", "qemu_profile", "qemu_machine")
-    )
+    # Lazy import: domains/qemu.py imports devicetree, which imports this package
+    # boundary indirectly; keep planner importable without the QEMU domain table.
+    from .domains.qemu import machine_supports_qemu
+
+    return machine_supports_qemu(machine)
+
+
+def _qemu_support_problem(machine):
+    from .domains.qemu import qemu_support_problem
+
+    return qemu_support_problem(machine)
+
+
+def _include_qemu_for_target(target, machine):
+    """`all` only emits QEMU artifacts for boards where QEMU is the real target.
+
+    A physical board may declare QEMU emulation, but its main build must produce
+    hardware images and never depend on the emulator.
+    """
+    from .domains.qemu import machine_has_optional_qemu
+
+    if target == "qemu-script":
+        return True
+    if target == "all":
+        return not machine_has_optional_qemu(machine)
+    return False
 
 
 def _machine_supports_sdcard_image(machine):

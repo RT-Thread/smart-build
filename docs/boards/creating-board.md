@@ -51,10 +51,23 @@ devicetree:
 
 Required fields are `arch`, `bsp`, `kernel_defconfig`, and `toolchain`.
 `arch` must be one of the architectures in `src/smart_build/arches.py`
-(`aarch64`, `arm`, `riscv64`). A QEMU-capable board must also provide the
-QEMU `binary`, `profile`, and `machine`; physical boards may omit `qemu`
-entirely. `qemu.cpu` is optional. `kernel_defconfig` must be a relative path
-contained by the board directory.
+(`aarch64`, `arm`, `riscv64`). A QEMU block, when present, must provide all of
+`binary`, `profile`, and `machine`; partial declarations are rejected.
+`qemu.cpu` is optional. `kernel_defconfig` must be a relative path contained by
+the board directory.
+
+`qemu.role` selects how QEMU relates to the board:
+
+- `native` (default): the board has no physical target and QEMU is how it runs.
+  `build all` generates the QEMU launcher and `qemu-smoke` is the normal check.
+- `emulation`: the board's real target is hardware, and the QEMU block is an
+  optional add-on for SoC simulation. `build all` never emits QEMU tasks for
+  such a board, so hardware images do not depend on the emulator. `qemu-script`
+  and `qemu-smoke` remain available when requested explicitly, and a missing
+  emulator binary is only reported as an informational check by `doctor`.
+
+Physical boards may also omit `qemu` entirely, in which case no QEMU target is
+available for them.
 
 The `bsp` value names a directory below `rt-thread/bsp`.
 
@@ -162,6 +175,11 @@ arguments, the rootfs attachment, network and extra devices, and whether the
 machine supports device-tree overrides; the command builder has no
 per-profile branches.
 
+Declaring a profile name is not enough: the profile must also exist in the
+table. A board that names an unimplemented profile is treated as having no
+usable QEMU support, and `qemu-script` / `qemu-smoke` report that clearly
+instead of failing during a hardware build.
+
 ## SD-card image support
 
 Physical boards that boot from SD cards declare an `sdcard_image` section:
@@ -191,5 +209,13 @@ python -m pytest
 ```
 
 Confirm that QEMU reaches the RT-Thread Smart shell and inspect the full log for
-driver, mount, or network failures. Physical boards without QEMU metadata skip
-the `qemu-smoke` command and use their documented serial or boot-media checks.
+driver, mount, or network failures. `qemu-smoke` only checks boot markers; it
+does not prove that services or packages initialized. Board-independent
+behavior is covered by the host-side pytest suite, and cross-board behavior by
+the runtime checks in `tests/qemu/package_smoke.py`, which run the same cases on
+more than one virt board.
+
+Physical boards without QEMU metadata skip `qemu-smoke` and use their documented
+serial or boot-media checks. A board with the `emulation` role is in the same
+position for its main flow: verify it on hardware, and treat `qemu-smoke` as an
+optional extra.

@@ -50,9 +50,20 @@ devicetree:
 ```
 
 必填字段包括 `arch`、`bsp`、`kernel_defconfig` 和 `toolchain`。`arch` 必须是
-`src/smart_build/arches.py` 中登记的架构（`aarch64`、`arm`、`riscv64`）之一。支持 QEMU 的板卡还必须提供 QEMU 的 `binary`、`profile` 和
-`machine`；物理板卡可以完全省略 `qemu`。`qemu.cpu` 为可选字段。
-`kernel_defconfig` 必须是包含在板卡目录内的相对路径。
+`src/smart_build/arches.py` 中登记的架构（`aarch64`、`arm`、`riscv64`）之一。
+声明 `qemu` 段时必须同时提供 `binary`、`profile` 和 `machine`，缺项会被拒绝；
+`qemu.cpu` 为可选字段。`kernel_defconfig` 必须是包含在板卡目录内的相对路径。
+
+`qemu.role` 决定 QEMU 与该板卡的关系：
+
+- `native`（默认）：板卡没有物理目标，QEMU 就是它的运行载体。`build all`
+  会生成 QEMU 启动脚本，`qemu-smoke` 是常规检查方式。
+- `emulation`：板卡的真实目标是硬件，`qemu` 段只是用于 SoC 仿真的附加能力。
+  `build all` 不会为这类板卡生成 QEMU 任务，硬件镜像不依赖模拟器。
+  显式请求 `qemu-script` 或 `qemu-smoke` 时仍然可用；缺少模拟器二进制时，
+  `doctor` 只给出提示性检查结果。
+
+物理板卡也可以完全省略 `qemu`，此时该板卡不提供任何 QEMU 目标。
 
 `bsp` 值指定 `rt-thread/bsp` 下的目录。
 
@@ -145,6 +156,10 @@ profile 记录声明内存、machine 参数、默认 CPU 与 CPU 选项、额外
 挂接方式、网络与附加设备，以及是否支持设备树覆盖；命令生成逻辑中不存在按
 profile 名称区分的分支。
 
+只声明 profile 名称并不够，该 profile 还必须存在于数据表中。板卡如果指向
+未实现的 profile，会被视为不具备可用的 QEMU 支持；`qemu-script` 和
+`qemu-smoke` 会明确报告这一点，而不会让硬件构建失败。
+
 ## SD 卡镜像支持
 
 从 SD 卡启动的物理板卡可声明 `sdcard_image` 段：`type` 选择一个内置镜像后端
@@ -169,5 +184,11 @@ python -m pytest
 ```
 
 确认 QEMU 能够进入 RT-Thread Smart shell，并检查完整日志中的驱动、挂载或
-网络错误。没有 QEMU 元数据的物理板卡不执行 `qemu-smoke`，应改用板卡文档规定
-的串口或启动介质检查。
+网络错误。`qemu-smoke` 只检查启动标记，不能证明服务或软件包已初始化。
+与板卡无关的行为由宿主侧 pytest 覆盖，跨板卡行为由
+`tests/qemu/package_smoke.py` 中的运行检查覆盖，它会在多个 virt 板卡上执行
+同一组用例。
+
+没有 QEMU 元数据的物理板卡不执行 `qemu-smoke`，应改用板卡文档规定的串口或
+启动介质检查。使用 `emulation` 角色的板卡在主流程中同理：以硬件验证为准，
+`qemu-smoke` 只作为可选补充。

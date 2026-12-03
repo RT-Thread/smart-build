@@ -18,6 +18,13 @@ from .paths import (
 
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
+# QEMU roles: "native" boards are emulated because they have no physical
+# target (vexpress/virt). "emulation" marks a physical board whose SoC
+# happens to have a QEMU model; that support is optional and must never be
+# required by the main build.
+QEMU_ROLES = ("native", "emulation")
+DEFAULT_QEMU_ROLE = "native"
+
 
 @dataclass(frozen=True)
 class ToolchainRelease:
@@ -55,6 +62,7 @@ class Machine:
     devicetree_source: Path | None = None
     devicetree_include_dirs: tuple[Path, ...] = ()
     qemu_bootargs: str | None = None
+    qemu_role: str = DEFAULT_QEMU_ROLE
     sdcard_image_type: str | None = None
     # Chip layer: the board inherits chip.yaml fields and overlays the chip
     # directory. owner_dirs is the lookup order for board-relative files.
@@ -108,9 +116,17 @@ def load_machine(root, machine):
         qemu = {}
     if not isinstance(qemu, dict):
         raise SmartBuildError("CONFIG", f"{board_path}: qemu must be a mapping when set")
+    qemu_role = DEFAULT_QEMU_ROLE
     if qemu:
         for field in ("qemu.binary", "qemu.profile", "qemu.machine"):
             _required_string(board_path, qemu, field)
+        qemu_role = _optional_string(board_path, qemu, "qemu.role") or DEFAULT_QEMU_ROLE
+        if qemu_role not in QEMU_ROLES:
+            raise SmartBuildError(
+                "CONFIG",
+                f"{board_path}: qemu.role must be one of {', '.join(QEMU_ROLES)}; "
+                f"got {qemu_role!r}",
+            )
     tree_source, tree_includes = _devicetree_paths(owner_dirs, board_path, data)
     sdcard_image = data.get("sdcard_image", {})
     if sdcard_image is None:
@@ -172,6 +188,7 @@ def load_machine(root, machine):
         qemu_machine=_optional_string(board_path, qemu, "qemu.machine"),
         qemu_cpu=_optional_string(board_path, qemu, "qemu.cpu"),
         qemu_bootargs=_optional_string(board_path, qemu, "qemu.bootargs"),
+        qemu_role=qemu_role,
         devicetree_source=tree_source,
         devicetree_include_dirs=tree_includes,
         sdcard_image_type=sdcard_image_type,
