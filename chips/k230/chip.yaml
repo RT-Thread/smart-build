@@ -1,0 +1,26 @@
+schema_version: 1
+kind: chip
+name: k230
+title: Canaan K230 / K230D
+version: 0.1.0
+# Defaults inherited by every board that sets `chip: k230`. A board overrides
+# any field by declaring it again; mappings merge key by key, lists replace.
+arch: riscv64
+bsp: k230
+kernel_defconfig: kernel_defconfig
+toolchain: riscv64-linux-musleabi
+sdcard_image:
+  type: k230
+  # Fixed K230 boot ROM layout shared by K230 and K230D boards. Boards only
+  # declare their own firmware components (SPL/U-Boot carry board DDR setup).
+  layout:
+    toc_offset: "0xe0000"
+    spl_offset: "0x100000"
+    uboot_env_offset: "0x1e0000"
+    uboot_env_size: "0x10000"
+    uboot_offset: "0x200000"
+    rtt_offset: 10M
+    rtt_size: 4M
+    rtt_boot: "0x3"
+    rootfs_offset: 16M
+    rootfs_partition_type: "0x83"

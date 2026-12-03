@@ -1,11 +1,13 @@
+import shutil
 from pathlib import Path
 
 import kconfiglib
 import pytest
 
+from smart_build import menuconfig
 from smart_build.menuconfig import run_menuconfig
 from smart_build.paths import BuildPaths
-from smart_build.menuconfig import _config_values, _load_values
+from smart_build.menuconfig import BASE_OWNED_KEYS, _config_values, _load_values
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +91,34 @@ def test_menuconfig_exposes_selected_machine_toolchain_menu(
     assert _visible_children(_find_prompt(menu, "Toolchain version")) == version_prompts
 
 
+def test_k230_has_no_external_sdk_menuconfig_key(tmp_path, monkeypatch):
+    kconf = _kconfig(tmp_path, monkeypatch)
+    _load_values(kconf, {"MACHINE": "k230"})
+    owned = menuconfig._owned_keys(kconf, ROOT)
+    assert "K230_SDK_ROOT" not in owned
+    assert owned[-1] == "TOOLCHAIN_PATH"
+
+    kconf = _kconfig(tmp_path, monkeypatch)
+    _load_values(kconf, {"MACHINE": "qemu-virt-aarch64"})
+    assert "K230_SDK_ROOT" not in menuconfig._owned_keys(kconf, ROOT)
+
+
+def test_menuconfig_hides_k230_sdk_menu(tmp_path, monkeypatch):
+    kconf = _kconfig(tmp_path, monkeypatch)
+    _load_values(kconf, {"MACHINE": "k230"})
+
+    assert _find_prompt(kconf.top_node, "K230 SDK") is None
+    assert "K230_SDK_ROOT" not in _config_values(kconf)
+
+
+def test_menuconfig_hides_k230_sdk_root_for_qemu_machines(tmp_path, monkeypatch):
+    kconf = _kconfig(tmp_path, monkeypatch)
+    _load_values(kconf, {"MACHINE": "qemu-virt-aarch64"})
+
+    assert _find_prompt(kconf.top_node, "K230 SDK") is None
+    assert "K230_SDK_ROOT" not in _config_values(kconf)
+
+
 def test_menuconfig_restores_toolchain_version_and_path(tmp_path, monkeypatch):
     values = {
         "MACHINE": "qemu-vexpress-a9",
@@ -136,17 +166,14 @@ def test_menuconfig_machine_switch_uses_new_machine_toolchain_defaults(tmp_path,
 def test_run_menuconfig_persists_toolchain_selection(tmp_path, monkeypatch):
     root = tmp_path
     (root / "boards" / "qemu-vexpress-a9").mkdir(parents=True)
+    shutil.copytree(ROOT / "toolchains", root / "toolchains")
     (root / "Kconfig").write_text(
         'mainmenu "Test configuration"\nsource "boards/Kconfig"\n',
         encoding="utf-8",
     )
-    (root / "boards" / "Kconfig").write_text(
-        'choice\n    prompt "Machine"\n    default MACHINE_QEMU_VEXPRESS_A9\n'
-        'source "boards/qemu-vexpress-a9/Kconfig"\nendchoice\n',
-        encoding="utf-8",
-    )
-    (root / "boards" / "qemu-vexpress-a9" / "Kconfig").write_text(
-        (ROOT / "boards" / "qemu-vexpress-a9" / "Kconfig").read_text(encoding="utf-8"),
+    # The board Kconfigs are generated from board.yaml at menuconfig entry.
+    (root / "boards" / "qemu-vexpress-a9" / "board.yaml").write_text(
+        (ROOT / "boards" / "qemu-vexpress-a9" / "board.yaml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     defconfig = root / "boards" / "qemu-vexpress-a9" / "defconfig"

@@ -2,17 +2,25 @@
 
 # Adding board support
 
-A machine owns a lowercase, hyphenated directory whose name must equal the
-configured `MACHINE` value:
+Board metadata has three layers. Each layer is data; adding a board, a chip
+or a toolchain does not change `src/smart_build/`.
 
 ```text
+toolchains/<triple>.yaml     # one per cross toolchain, shared by boards and chips
+chips/<chip>/                # optional, shared by every board on that SoC
+  chip.yaml
+  kernel-overlay/            # optional, applied before the board overlay
+  ...                        # any file a chip.yaml path refers to
 boards/<machine>/
-  Kconfig
+  Kconfig                    # generated from board.yaml; do not edit by hand
   board.yaml
   defconfig
-  kernel_defconfig
-  kernel-overlay/       # optional
+  kernel_defconfig           # may also come from the chip directory
+  kernel-overlay/            # optional
 ```
+
+A machine owns a lowercase, hyphenated directory whose name must equal the
+configured `MACHINE` value.
 
 ## Add the board description
 
@@ -22,24 +30,12 @@ Example:
 schema_version: 1
 kind: board
 name: qemu-example
+title: QEMU example        # optional menu display name
 version: 0.1.0
 arch: aarch64
 bsp: qemu-example
 kernel_defconfig: kernel_defconfig
-toolchain:
-  package: aarch64-linux-musleabi-gcc-latest
-  version: 12.2.0
-  target: aarch64-linux-musleabi
-  prefix: aarch64-linux-musleabi-
-  loader: ld-musl-aarch64.so.1
-  versions:
-    - version: 12.2.0
-      package: aarch64-linux-musleabi-gcc-latest
-      gcc_version: 12.2.0
-      source:
-        url: https://example.org/toolchains/aarch64.tar.bz2
-        archive: aarch64.tar.bz2
-        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+toolchain: aarch64-linux-musleabi   # toolchains/aarch64-linux-musleabi.yaml
 qemu:
   binary: qemu-system-aarch64
   profile: virt-aarch64
@@ -53,16 +49,32 @@ devicetree:
     - devicetree/include
 ```
 
-Required fields are `arch`, `bsp`, `kernel_defconfig`, the four toolchain
-strings except optional `loader`, and the QEMU `binary`, `profile`, and
-`machine`. `qemu.cpu` is optional. `kernel_defconfig` must be a relative path
+Required fields are `arch`, `bsp`, `kernel_defconfig`, and `toolchain`.
+`arch` must be one of the architectures in `src/smart_build/arches.py`
+(`aarch64`, `arm`, `riscv64`). A QEMU-capable board must also provide the
+QEMU `binary`, `profile`, and `machine`; physical boards may omit `qemu`
+entirely. `qemu.cpu` is optional. `kernel_defconfig` must be a relative path
 contained by the board directory.
 
-The `bsp` value names a directory below `rt-thread/bsp`. The toolchain package
-must provide the declared compiler prefix. `toolchain.versions` is optional for
-legacy boards; each entry may provide a package name and a verified HTTPS
+The `bsp` value names a directory below `rt-thread/bsp`.
+
+## Toolchain catalog
+
+`toolchain` is normally the name of a file in `toolchains/`. That file is a
+`kind: toolchain` description whose `toolchain` mapping holds `package`,
+`version`, `target`, `prefix`, optional `loader`, and `versions`. Every board
+and chip with the same target triple references the same file, so a new
+toolchain release is added once. A board may still declare an inline
+`toolchain` mapping with the same fields.
+
+The toolchain package must provide the declared compiler prefix. The target
+triple must belong to the board's `arch`. `toolchain.versions` is optional for
+legacy entries; each entry may provide a package name and a verified HTTPS
 `source` (`url`, archive filename, and SHA-256). Entries without `source` are
 installed by Env SDK or supplied through `TOOLCHAIN_PATH`.
+Board toolchains without a verified download source must be installed by Env
+SDK or supplied through `TOOLCHAIN_PATH`; board metadata does not scan vendor
+SDK directories implicitly.
 
 The optional `devicetree.source` must be an existing board-relative `.dts` or
 `.dtb`. A DTS is preprocessed with host `cpp` and compiled with `dtc`; a DTB is
@@ -72,11 +84,52 @@ its command-line options can select QEMU's automatic DTB or another explicit
 DTB at smoke-test time. An optional `qemu.bootargs` string replaces the
 profile's default kernel command line.
 
-## Add Kconfig selection
+## Chip layer
 
-Create `boards/<machine>/Kconfig` with the machine boolean and its derived
-strings, then source it from `boards/Kconfig`. Keep the directory name,
-`MACHINE`, `board.yaml` name, architecture, BSP, and toolchain values aligned.
+Boards that share a SoC set `chip: <chip>` and inherit every field of
+`chips/<chip>/chip.yaml` except its identity fields (`schema_version`, `kind`,
+`name`, `title`, `version`). The board then declares only what differs.
+Mappings merge key by key, so a board can override one `sdcard_image.layout`
+offset and keep the rest; lists and scalars are replaced.
+
+```yaml
+# chips/k230/chip.yaml
+schema_version: 1
+kind: chip
+name: k230
+version: 0.1.0
+arch: riscv64
+bsp: k230
+kernel_defconfig: kernel_defconfig
+toolchain: riscv64-linux-musleabi
+sdcard_image:
+  type: k230
+  layout: {...}
+
+# boards/k230/board.yaml
+schema_version: 1
+kind: board
+name: k230
+version: 0.1.0
+chip: k230
+sdcard_image:
+  firmware: {...}       # board-specific SPL/U-Boot/OpenSBI components
+```
+
+Relative paths (`kernel_defconfig`, `devicetree`, `sdcard_image.firmware`)
+are looked up in the board directory first and then in the chip directory;
+they cannot leave either directory. Kernel overlays are applied chip first,
+then board, so a board file replaces a chip file with the same relative path.
+
+## Kconfig files are generated
+
+`boards/Kconfig` and `boards/<machine>/Kconfig` are generated from
+`board.yaml` by smart-build (the machine choice, toolchain choice, and the
+menu display name all come from board metadata). They carry a do-not-edit
+header and are refreshed automatically at `menuconfig` entry; never edit them
+by hand. Board-specific config keys, when a backend needs them, are contributed
+by the board's SD-card image backend, not by hand-written Kconfig. The current
+K230 backend is metadata-only and contributes no config key.
 
 ## Add defaults
 
@@ -99,10 +152,33 @@ version selected by the board.
 
 ## Implement QEMU support
 
-The current QEMU domain recognizes specific profiles. Reusing a supported
-profile is appropriate only when its kernel image, devices, storage interface,
-console, and command line match the new board. Otherwise, the new profile needs
-code support before `qemu-script` and `qemu-smoke` can work.
+`qemu.profile` references an entry of the `QEMU_PROFILES` data table in
+`src/smart_build/domains/qemu.py`. Reusing a supported profile needs no code
+changes and is appropriate when the kernel image, devices, storage interface,
+console, and command line all match the new board. Otherwise, add one new
+profile record to the table before `qemu-script` and `qemu-smoke` can work.
+A record declares memory, machine flags, default CPU and CPU options, extra
+arguments, the rootfs attachment, network and extra devices, and whether the
+machine supports device-tree overrides; the command builder has no
+per-profile branches.
+
+## SD-card image support
+
+Physical boards that boot from SD cards declare an `sdcard_image` section:
+`type` selects an in-tree image backend (currently `k230`, registered in
+`src/smart_build/domains/sdcard.py`); all remaining fields are defined and
+validated by that backend. For K230 boards, declare the board-owned `firmware`
+components (`boot_prefix`, `spl`, `uboot`, `env`, and `opensbi`) with relative
+paths and SHA-256 values, the OpenSBI payload offset, and the fixed `layout`
+offsets; the K230 layout is inherited from `chips/k230/chip.yaml` and the
+firmware is declared in `boards/k230/board.yaml`. The backend
+verifies these inputs and performs the required K230/U-Boot wrapping in
+smart-build. Keep kernel and rootfs as normal shared build artifacts so future
+board variants can change only board firmware and device-tree inputs. A new SoC
+family adds a `chips/<chip>/` directory. It needs code only when its boot image
+format is new: one backend module under `src/smart_build/domains/` and one
+registry line in `domains/sdcard.py`. Boards of that family then stay
+declarative.
 
 ## Verify the board
 
@@ -115,4 +191,5 @@ python -m pytest
 ```
 
 Confirm that QEMU reaches the RT-Thread Smart shell and inspect the full log for
-driver, mount, or network failures.
+driver, mount, or network failures. Physical boards without QEMU metadata skip
+the `qemu-smoke` command and use their documented serial or boot-media checks.

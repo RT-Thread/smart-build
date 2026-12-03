@@ -2,7 +2,7 @@
 
 # Configuration
 
-smart-build combines board defaults with the repository-root `.config` written
+smart-build combines board defaults with the repository-root `build/.config` written
 by `menuconfig`. When no workspace machine is selected,
 `qemu-virt-aarch64` is used.
 
@@ -12,8 +12,17 @@ The machine can be selected in three ways, from highest to lowest priority:
 
 1. The subcommand's `--machine` option, where available.
 2. The global `smart-build --machine <name>` option.
-3. `MACHINE` in the workspace `.config`.
+3. `MACHINE` in the workspace `build/.config`.
 4. The built-in default `qemu-virt-aarch64`.
+
+Configuration is located from the project root even when invoked from a
+subdirectory. Each build invocation uses one merged configuration snapshot;
+configuration edits take effect in the next invocation.
+
+Workspaces created with the former K230 machine name
+`k230d-canmv-atk-dnk230d` are accepted as a legacy alias and resolved to
+`k230`. Their build output uses `build/k230/`; rerun `menuconfig` to rewrite
+the workspace configuration with the canonical name.
 
 Example:
 
@@ -36,6 +45,15 @@ validated for the target triple, compiler prefix, sysroot, and runtime files.
 The current QEMU AArch64 and RISC-V boards provide GCC 12.2.0 downloads. The
 Arm vexpress board keeps its Env SDK GCC 7.3.0 default and also provides a
 downloadable GCC 12.2.0 entry.
+
+The physical `k230` board uses the Env SDK GCC 12.2.0
+toolchain with the `riscv64-linux-musleabi-` prefix. Its kernel BSP supplies
+the `rv64imafdc/lp64` flags. Its board defconfig selects the `basic` BusyBox
+rootfs, so the default build adds no application packages. When a dynamic or
+mixed rootfs is selected, userspace files use the same soft-float ABI and the
+rootfs stage installs the musl loader, `libc.so`, `libgcc_s.so.1`, optional
+`libatomic.so.1`, `libstdc++.so.6`, and every declared package `.so`/`.so.*`
+file. `TOOLCHAIN_PATH` can override the Env SDK package root.
 
 Use `./smart-build toolchain list` to inspect the selection and installation
 source. Missing downloadable versions can be installed with
@@ -62,6 +80,32 @@ For ext4, size mode can be `fixed` or `expandable`.
 
 Only ext4 image creation is currently implemented. Do not select FAT or romfs
 for a real build even though they are visible in menuconfig.
+
+The K230 board defconfig selects `ROOTFS=basic`, so `build all` builds the
+common kernel and a static BusyBox-only rootfs (`busybox-rootfs.img`) without
+additional application packages. It then verifies the board-owned firmware
+components under `boards/k230/firmware/` and packages them
+with the in-tree K230 image backend into `images/k230-sdcard.img`. Component
+paths, SHA-256 values, compression, and the K230 payload offset are board
+metadata. No K230 SDK checkout, vendor script, or K230-specific menuconfig path
+is required.
+
+The configured root filesystem is placed in an ext4 partition at 16 MiB. The K230D
+kernel defconfig enables lwext4 and the BSP ext4 rootfs mode, then mounts
+`sd0p0` at `/` during startup. RT-Thread names the first parsed MBR partition
+with partition index 0. It also enables procfs and AF_UNIX local sockets for
+RT-Thread Smart POSIX IPC. The kernel mounts `/proc` during filesystem
+initialization, so BusyBox `mount` can report the mount table. The BusyBox `rcS`
+script mounts `/dev/shm` after the root filesystem is available.
+The K230D time CSR runs at 25 MHz and its OS tick is 1 kHz. MSH remains enabled,
+so its normal interactive `tshell` startup may print `msh />`; this is the
+RT-Thread kernel shell prompt, not a rootfs mount or network error. The LWP init
+debug countdown is disabled. BusyBox `ash` is also started by the rootfs init
+script.
+When RT-Thread Smart, lwIP, and netdev are enabled, `RT_LWIP_USING_LOOPBACK`
+defaults to enabled and registers the common IPv4 `lo` interface at
+`127.0.0.1`. Disable this kernel option when the loopback netdev is not needed;
+it does not provide external Ethernet connectivity.
 
 ## Packages
 
