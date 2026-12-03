@@ -95,10 +95,10 @@ components needed by the image packager. smart-build combines them with the
 common kernel and rootfs artifacts in-tree; a K230 SDK checkout or vendor image
 script is not required.
 
-The standalone `scripts/run-k230-qemu.sh` launches the K230 kernel and rootfs
-artifacts with an external `~/qemu-k230` installation. The [board guide](boards/supported-boards.md)
-records why this QEMU model does not currently reach an RT-Thread shell or
-mount the ext4 rootfs.
+K230 has no QEMU profile, so `qemu-smoke` is unavailable for it. An external
+K230-capable QEMU model does not currently reach an RT-Thread shell or mount
+the ext4 rootfs; the [board guide](boards/supported-boards.md) records the
+observed limits.
 
 Requirements, internal architecture, implementation plans, review records, and
 internal automation instructions are not part of this public documentation.

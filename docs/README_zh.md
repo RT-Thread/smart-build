@@ -81,8 +81,8 @@ K230 镜像打包使用 `boards/k230/firmware/` 中带固定 SHA-256 的板级�
 smart-build 在仓库内将这些组件与通用 kernel、rootfs 产物组合完成 K230 专用镜像
 封装；不需要 K230 SDK 检出目录或厂商镜像脚本。
 
-独立脚本 `scripts/run-k230-qemu.sh` 可以使用外部 `~/qemu-k230` 尝试启动 K230
-内核与 rootfs 产物。当前 QEMU 机型不能进入 RT-Thread shell，也不能挂载
-ext4 rootfs；具体限制见[板卡指南](boards/supported-boards_zh.md)。
+K230 没有 QEMU profile，因此不能使用 `qemu-smoke`。外部的 K230 QEMU 机型目前
+也不能进入 RT-Thread shell 或挂载 ext4 rootfs；具体限制见
+[板卡指南](boards/supported-boards_zh.md)。
 
 需求、内部架构、实施计划、评审记录和内部自动化指令不属于本公开文档的内容。

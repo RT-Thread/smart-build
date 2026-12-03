@@ -112,10 +112,9 @@ smart-build 会在所选 BSP 目录中，以 `--update` 参数调用第一个路
 内核启动后挂载到 `/`。K230 镜像打包逻辑已包含在 smart-build 中，不需要 K230
 SDK 检出目录、脚本或额外下载固件。该板卡不能使用 `qemu-smoke`。
 
-单独尝试 K230 QEMU 启动时，将 K230 QEMU 安装在 `~/qemu-k230`，运行
-`./scripts/run-k230-qemu.sh`；安装在其他位置时设置 `QEMU_K230_DIR`。
-当前机型会在内核早期断言，且没有可供 ext4 rootfs 使用的 SDHCI 设备；
-详见[板卡指南](boards/supported-boards_zh.md)。
+外部 K230 QEMU 机型目前会在内核早期断言，且没有可供 ext4 rootfs 使用的
+SDHCI 设备，因此不能验证启动或 rootfs 运行；详见
+[板卡指南](boards/supported-boards_zh.md)。
 
 `build kernel` 会先将板卡的 `kernel_defconfig` 复制到 RT-Thread BSP，通过
 `scons --pyconfig-silent` 进行规范化，在 warning 提示后删除未登记但会参与

@@ -123,11 +123,9 @@ configured ext4 rootfs as the first MBR partition, registered by RT-Thread as
 in smart-build, so no K230 SDK checkout, vendor script, or separate firmware
 download is needed. `qemu-smoke` is not available for this board.
 
-For a standalone K230 QEMU boot attempt, install the K230 QEMU bundle at
-`~/qemu-k230` and run `./scripts/run-k230-qemu.sh`. Set `QEMU_K230_DIR` if it
-is installed elsewhere. The current model reaches an early kernel assertion
-and has no SDHCI device for the ext4 rootfs; see the
-[board guide](boards/supported-boards.md).
+The external K230 QEMU model currently stops during early kernel initialization
+and has no SDHCI device for the ext4 rootfs, so it cannot verify boot or rootfs
+operation; see the [board guide](boards/supported-boards.md).
 
 `build kernel` first copies the board's `kernel_defconfig` to the RT-Thread BSP,
 normalizes it with `scons --pyconfig-silent`, removes unrecorded buildable
