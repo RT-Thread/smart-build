@@ -7,7 +7,7 @@ smart-build currently defines four rootfs selections.
 | Selection | Build modes | Packages | Image |
 | --- | --- | --- | --- |
 | `minimal` | static, dynamic, mixed | `hello` | `minirootfs.img` |
-| `basic` | static | BusyBox and `hello` | `busybox-rootfs.img` |
+| `basic` | static | BusyBox | `busybox-rootfs.img` |
 | `full` | static, dynamic, mixed | profile or manual selection | `rootfs.img` |
 | `none` | none | none | none |
 
@@ -19,6 +19,27 @@ The full rootfs profiles are:
 
 Package dependencies and `selects` relations can add packages beyond the list
 shown by a profile.
+
+The `k230` board defaults to the `basic` BusyBox rootfs without application
+packages. Switch it to `full` or `minimal` when application packages are
+needed.
+
+## BusyBox on RT-Smart
+
+The BusyBox base keeps applet symlink installation for supported commands. Its
+default configuration removes applets that require Linux virtual consoles,
+kernel modules, namespaces, swap/loop devices, inotify, hardware ioctls, or
+Linux identity switching. This avoids shipping command links whose kernel
+operation is unavailable on the RT-Smart targets.
+
+## Dynamic runtime files
+
+For `dynamic` and `mixed` builds, rootfs staging keeps every declared shared
+library file, including unversioned `.so`, SONAME `.so.N`, and versioned
+`.so.N.M` files. It also installs the selected toolchain's musl loader and
+runtime libraries under `/lib`: `libc.so`, `libgcc_s.so.1`, optional
+`libatomic.so.1`, and `libstdc++.so.6`. Headers and static `.a` files remain
+development files and are excluded from the rootfs.
 
 ## Image formats
 

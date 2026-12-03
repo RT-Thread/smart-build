@@ -56,14 +56,11 @@ def copy_tree(source: Path, destination: Path) -> None:
 
 
 def target_arch() -> str:
-    target = os.environ.get("SMART_BUILD_TARGET", "").lower()
-    if "riscv64" in target:
-        return "riscv64"
-    if "aarch64" in target or "arm64" in target:
-        return "aarch64"
-    if "arm" in target:
-        return "arm"
-    raise SystemExit(f"unsupported FFmpeg target: {target or '<empty>'}")
+    # smart-build exports the architecture name from its arch table.
+    value = os.environ.get("SMART_BUILD_ARCH", "")
+    if not value:
+        raise SystemExit("unsupported FFmpeg target: SMART_BUILD_ARCH is not set")
+    return value
 
 
 def main() -> int:

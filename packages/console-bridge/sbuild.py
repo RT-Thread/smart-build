@@ -33,12 +33,11 @@ def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> Non
 
 
 def processor() -> str:
-    target = os.environ.get("SMART_BUILD_TARGET", "").lower()
-    if "riscv64" in target:
-        return "riscv64"
-    if "aarch64" in target or "arm64" in target:
-        return "aarch64"
-    raise SystemExit(f"unsupported target: {target or '<empty>'}")
+    # smart-build exports the processor name from its arch table.
+    value = os.environ.get("SMART_BUILD_CMAKE_SYSTEM_PROCESSOR", "")
+    if not value:
+        raise SystemExit("unsupported target: SMART_BUILD_CMAKE_SYSTEM_PROCESSOR is not set")
+    return value
 
 
 def write_toolchain(path: Path) -> None:

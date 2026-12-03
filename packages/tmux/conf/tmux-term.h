@@ -6,5 +6,6 @@ typedef struct term TERMINAL;
 extern TERMINAL *cur_term;
 extern int del_curterm(TERMINAL *terminal);
 extern int setupterm(const char *name, int fd, int *error);
+extern char *tiparm_s(int count, int string_mask, const char *format, ...);
 
 #endif

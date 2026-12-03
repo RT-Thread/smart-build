@@ -20,7 +20,9 @@ build:
   python:
     script: sbuild.py
     outputs:
-    - /usr/bin
-    upstream_markers: []
+    - /usr/bin/cpuinfo
+    upstream_markers:
+    - CMakeLists.txt
+    - tools/cpu-info.c
 install:
   path: /usr/bin/cpuinfo

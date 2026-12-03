@@ -29,6 +29,107 @@ diff -ru tmux-3.3a/compat.h ../tmp/tmux/compat.h
  #endif
  
  #ifndef HAVE_ASPRINTF
+diff -ru tmux-3.3a/compat/fdforkpty.c ../tmp/tmux/compat/fdforkpty.c
+--- tmux-3.3a/compat/fdforkpty.c	2022-04-25 16:25:13.000000000 +0800
++++ source/compat/fdforkpty.c	2026-09-25 00:00:00.000000000 +0800
+@@ -17,5 +17,8 @@
+ #include <sys/types.h>
+ 
++#include <errno.h>
++#include <fcntl.h>
+ #include <limits.h>
++#include <unistd.h>
+ 
+ #include "compat.h"
+@@ -32,3 +35,37 @@
+ {
+	return (forkpty(master, name, tio, ws));
+ }
++
++#ifdef TMUX_MUSL_PIPE2_COMPAT
++/* musl 1.2.5 and earlier report success for the unmapped pipe2 syscall. */
++int
++pipe2(int fds[2], int flags)
++{
++	int saved_errno;
++
++	if (flags & ~(O_CLOEXEC | O_NONBLOCK)) {
++		errno = EINVAL;
++		return (-1);
++	}
++	if (pipe(fds) == -1)
++		return (-1);
++	if (flags & O_CLOEXEC) {
++		if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1 ||
++		    fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1)
++			goto fail;
++	}
++	if (flags & O_NONBLOCK) {
++		if (fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1 ||
++		    fcntl(fds[1], F_SETFL, O_NONBLOCK) == -1)
++			goto fail;
++	}
++	return (0);
++
++fail:
++	saved_errno = errno;
++	close(fds[0]);
++	close(fds[1]);
++	errno = saved_errno;
++	return (-1);
++}
++#endif
+diff -ru tmux-3.3a/compat/imsg-buffer.c ../tmp/tmux/compat/imsg-buffer.c
+--- tmux-3.3a/compat/imsg-buffer.c	2022-04-25 16:25:13.000000000 +0800
++++ source/compat/imsg-buffer.c	2026-09-13 08:28:32.299279335 +0800
+@@ -173,6 +173,7 @@
+ 	}
+ 
+ 	msgbuf_drain(msgbuf, n);
++	usleep(10000);
+ 
+ 	return (1);
+ }
+@@ -224,9 +224,8 @@
+ int
+ msgbuf_write(struct msgbuf *msgbuf)
+ {
+-	struct iovec	 iov[IOV_MAX];
+ 	struct ibuf	*buf;
+-	unsigned int	 i = 0;
++	struct iovec	 iov;
+ 	ssize_t		 n;
+ 	struct msghdr	 msg;
+ 	struct cmsghdr	*cmsg;
+@@ -235,21 +234,16 @@
+ 		char		buf[CMSG_SPACE(sizeof(int))];
+ 	} cmsgbuf;
+ 
+-	memset(&iov, 0, sizeof(iov));
+ 	memset(&msg, 0, sizeof(msg));
+ 	memset(&cmsgbuf, 0, sizeof(cmsgbuf));
+-	TAILQ_FOREACH(buf, &msgbuf->bufs, entry) {
+-		if (i >= IOV_MAX)
+-			break;
+-		iov[i].iov_base = buf->buf + buf->rpos;
+-		iov[i].iov_len = buf->wpos - buf->rpos;
+-		i++;
+-		if (buf->fd != -1)
+-			break;
+-	}
++	buf = TAILQ_FIRST(&msgbuf->bufs);
++	if (buf == NULL)
++		return (0);
++	iov.iov_base = buf->buf + buf->rpos;
++	iov.iov_len = buf->wpos - buf->rpos;
+ 
+-	msg.msg_iov = iov;
+-	msg.msg_iovlen = i;
++	msg.msg_iov = &iov;
++	msg.msg_iovlen = 1;
+ 
+ 	if (buf != NULL && buf->fd != -1) {
+ 		msg.msg_control = (caddr_t)&cmsgbuf.buf;
 diff -ru tmux-3.3a/server.c ../tmp/tmux/server.c
 --- tmux-3.3a/server.c	2022-04-25 16:25:14.000000000 +0800
 +++ source/server.c	2024-05-29 09:30:26.177698018 +0800
@@ -45,10 +146,43 @@ diff -ru tmux-3.3a/server.c ../tmp/tmux/server.c
  }
  
  /*
+diff -ru tmux-3.3a/osdep-linux.c ../tmp/tmux/osdep-linux.c
+--- tmux-3.3a/osdep-linux.c	2022-04-25 16:25:14.000000000 +0800
++++ source/osdep-linux.c	2026-09-22 00:00:00.000000000 +0800
+@@ -94,9 +94,11 @@
+ {
+ 	struct event_base	*base;
+ 
+-	/* On Linux, epoll doesn't work on /dev/null (yes, really). */
++	/* RT-Thread's poll backend can block when a PTY master is watched. */
+ 	setenv("EVENT_NOEPOLL", "1", 1);
++	setenv("EVENT_NOPOLL", "1", 1);
+ 
+ 	base = event_init();
+ 	unsetenv("EVENT_NOEPOLL");
++	unsetenv("EVENT_NOPOLL");
+ 	return (base);
+ }
+
+diff -ru tmux-3.3a/window.c ../tmp/tmux/window.c
+--- tmux-3.3a/window.c	2022-04-25 16:25:14.000000000 +0800
++++ source/window.c	2026-09-22 00:00:00.000000000 +0800
+@@ -1047,1 +1047,1 @@
+-	bufferevent_enable(wp->event, EV_READ|EV_WRITE);
++	bufferevent_enable(wp->event, EV_READ);
+
 diff -ru tmux-3.3a/tmux.c ../tmp/tmux/tmux.c
 --- tmux-3.3a/tmux.c	2022-04-25 16:25:14.000000000 +0800
 +++ source/tmux.c	2024-05-29 09:30:26.181698303 +0800
-@@ -222,10 +222,12 @@
+@@ -163,2 +163,5 @@
+-				free(expanded);
+-				continue;
++				struct stat sb;
++				if (stat(expanded, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
++					free(expanded);
++					continue;
++				}
+@@ -222,10 +225,12 @@
  		xasprintf(cause, "%s is not a directory", base);
  		goto fail;
  	}
@@ -60,4 +194,30 @@ diff -ru tmux-3.3a/tmux.c ../tmp/tmux/tmux.c
 +	#endif
  	xasprintf(&path, "%s/%s", base, label);
  	free(base);
- 	return (path);
+	return (path);
+diff -ru tmux-3.3a/tty-term.c ../tmp/tmux/tty-term.c
+--- tmux-3.3a/tty-term.c	2022-04-25 16:25:14.000000000 +0800
++++ source/tty-term.c	2026-10-18 00:00:00.000000000 +0800
+@@ -781,13 +781,20 @@
+ tty_term_ptr1(struct tty_term *term, enum tty_code_code code, const void *a)
+ {
+-	return (tparm((char *) tty_term_string(term, code), (long)a, 0, 0, 0, 0, 0, 0, 0, 0));
++	const char *value;
++
++	value = tiparm_s(1, 1, tty_term_string(term, code), (char *)a);
++	return (value != NULL ? value : "");
+ }
+ 
+ const char *
+ tty_term_ptr2(struct tty_term *term, enum tty_code_code code, const void *a,
+     const void *b)
+ {
+-	return (tparm((char *) tty_term_string(term, code), (long)a, (long)b, 0, 0, 0, 0, 0, 0, 0));
++	const char *value;
++
++	/* ncurses validates string arguments explicitly after del_curterm(). */
++	value = tiparm_s(2, 3, tty_term_string(term, code), (char *)a, (char *)b);
++	return (value != NULL ? value : "");
+ }
+ 
+ int

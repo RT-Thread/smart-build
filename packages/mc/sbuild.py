@@ -57,7 +57,7 @@ env["LDFLAGS"] = (
 env["GLIB_CFLAGS"] = env["CPPFLAGS"]
 env["GLIB_LIBS"] = (
     f"-L{glib_lib} -L{ffi_lib} -L{pcre2_lib} -L{zlib_lib} "
-    f"-lgmodule-2.0 -lglib-2.0 -lffi -lpcre2-8 -lz -latomic -lm -pthread"
+    f"-lgmodule-2.0 -lglib-2.0 -lffi -lpcre2-8 -lz -l:libatomic.so.1 -lm -pthread"
 )
 env["NCURSES_CFLAGS"] = f"-I{ncurses_include} -I{ncurses_root / 'usr' / 'include'}"
 env["NCURSES_LIBS"] = f"-L{ncurses_lib} -lncurses"
@@ -68,7 +68,7 @@ if pkgconfig.exists():
     shutil.rmtree(pkgconfig)
 pkgconfig.mkdir(parents=True)
 glib_cflags = f"-I{glib_root / 'usr' / 'include' / 'glib-2.0'} -I{glib_root / 'usr' / 'lib' / 'glib-2.0' / 'include'}"
-glib_libs = f"-L{glib_lib} -lgmodule-2.0 -lglib-2.0 -lffi -lpcre2-8 -lz -latomic -lm -pthread"
+glib_libs = f"-L{glib_lib} -lgmodule-2.0 -lglib-2.0 -lffi -lpcre2-8 -lz -l:libatomic.so.1 -lm -pthread"
 (pkgconfig / "glib-2.0.pc").write_text(
     f"Name: glib-2.0\nDescription: GLib\nVersion: 2.88.3\nCflags: {glib_cflags}\nLibs: {glib_libs}\n",
     encoding="ascii",
@@ -89,12 +89,21 @@ if os.path.isfile(configure):
             "--host=" + env["SMART_BUILD_TARGET"],
             "--prefix=/usr",
             "--with-screen=ncurses",
+            "--with-subshell=optional",
             "--without-gpm-mouse",
             "--disable-vfs-sftp",
+            "--disable-rpath",
             "--without-x",
         ]
     )
 commands.extend([["make"], ["make", "DESTDIR=" + stage, "install"]])
 for command in commands:
     subprocess.run(command, cwd=source, env=env, check=True)
+    if command[0] == configure:
+        config = Path(source) / "config.h"
+        text = config.read_text(encoding="ascii")
+        marker = "#define USE_FILE_CMD 1"
+        if marker not in text:
+            raise SystemExit(f"MC configure did not enable USE_FILE_CMD: {config}")
+        config.write_text(text.replace(marker, "/* #undef USE_FILE_CMD */"), encoding="ascii")
 materialize_internal_symlinks(Path(stage))

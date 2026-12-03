@@ -45,14 +45,11 @@ def copy_file(source: Path, destination: Path, mode: int) -> None:
 
 
 def cmake_processor() -> str:
-    text = f"{os.environ.get('SMART_BUILD_TARGET', '')} {os.environ.get('MACHINE', '')}".lower()
-    if "riscv64" in text:
-        return "riscv64"
-    if "aarch64" in text or "arm64" in text:
-        return "aarch64"
-    if "arm" in text:
-        return "arm"
-    return "aarch64"
+    # smart-build exports the processor name from its arch table.
+    value = os.environ.get("SMART_BUILD_CMAKE_SYSTEM_PROCESSOR", "")
+    if not value:
+        raise SystemExit("unsupported target: SMART_BUILD_CMAKE_SYSTEM_PROCESSOR is not set")
+    return value
 
 
 def write_toolchain_file(path: Path) -> None:

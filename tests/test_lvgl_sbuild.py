@@ -42,6 +42,8 @@ def test_lvgl_sbuild_configures_static_library(tmp_path, monkeypatch):
     monkeypatch.setenv("SMART_BUILD_WORK_DIR", str(work))
     monkeypatch.setenv("SMART_BUILD_STAGE_DIR", str(stage))
     monkeypatch.setenv("SMART_BUILD_TARGET", "aarch64-linux-musleabi")
+    monkeypatch.setenv("SMART_BUILD_ARCH", "aarch64")
+    monkeypatch.setenv("SMART_BUILD_CMAKE_SYSTEM_PROCESSOR", "aarch64")
     monkeypatch.setenv("CC", "aarch64-linux-musleabi-gcc")
     monkeypatch.setenv("CXX", "aarch64-linux-musleabi-g++")
     monkeypatch.setenv("AR", "aarch64-linux-musleabi-ar")

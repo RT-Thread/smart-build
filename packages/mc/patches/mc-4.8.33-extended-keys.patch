@@ -1,0 +1,39 @@
+--- a/lib/tty/key.c
++++ b/lib/tty/key.c
+@@ -1796,6 +1796,15 @@
+     if (c == KEY_RESIZE)
+         goto nodelay_try_again;
+ #endif
++#if (defined(USE_NCURSES) || defined(USE_NCURSESW)) && defined(KEY_F)
++    /* Ncurses may decode a terminal function-key sequence before MC's
++     * sequence matcher sees it. Preserve the decoded function key. */
++    if (c >= KEY_F (1) && c <= KEY_F (24))
++        goto done;
++#endif
+ 
+     if (no_delay != 0)
+     {
+@@ -1033,6 +1033,23 @@
+                                    modifiers needs unchanged */
+ #endif /* __QNXNTO__ */
+ 
++#if defined(NCURSES_EXT_FUNCS) && NCURSES_EXT_FUNCS
++    /* Ncurses assigns terminal-dependent codes to extended key sequences.
++     * Translate only sequences already understood by MC's own key table. */
++    if (c > KEY_MAX)
++    {
++        const key_define_t *key;
++
++        for (key = xterm_key_defines; key->code != 0; key++)
++            if (key_defined (key->seq) == (int) c)
++            {
++                c = key->code & ~KEY_M_MASK;
++                mod |= key->code & KEY_M_MASK;
++                break;
++            }
++    }
++#endif
++
+     /*
+      * Add key modifiers directly from X11 or OS.
+      * Ordinary characters only get modifiers from sequences.
