@@ -396,3 +396,28 @@ def test_unimplemented_profile_does_not_break_the_main_build(tmp_path):
     assert "kernel:build" in task_ids
     with pytest.raises(SmartBuildError, match="unimplemented QEMU profile"):
         tasks_for_target("qemu-script", machine, paths, resolve_real=False)
+
+
+def test_doctor_treats_emulator_as_optional_for_physical_boards(tmp_path, monkeypatch):
+    from smart_build import doctor
+
+    _write_emulation_board(tmp_path, "virt-riscv64")
+    machine = load_machine(tmp_path, "phys")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+
+    checks = doctor._qemu_host_checks(machine)
+
+    assert len(checks) == 1
+    assert checks[0].name.endswith("(optional)")
+    assert "not found" in checks[0].detail
+    assert checks[0].path is None
+
+
+def test_doctor_requires_emulator_for_native_qemu_boards(monkeypatch):
+    from smart_build import doctor
+
+    machine = load_machine(Path(__file__).resolve().parents[1], "qemu-virt-riscv64")
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
+
+    with pytest.raises(SmartBuildError, match="required host tool not found"):
+        doctor._qemu_host_checks(machine)

@@ -31,8 +31,7 @@ def run_doctor(paths, machine=None):
         DoctorCheck("env-pkgs", str(env_packages.command), str(env_packages.command)),
         DoctorCheck("env-package-index", str(env_packages.index), str(env_packages.index)),
     ]
-    if metadata.qemu_binary:
-        checks.insert(1, _check_host_tool(metadata.qemu_binary))
+    checks.extend(_qemu_host_checks(metadata))
     if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
         checks.extend((_check_host_tool("cpp"), _check_host_tool("dtc")))
     try:
@@ -64,7 +63,7 @@ def host_tools_record(machine=None, required=True):
     metadata = _resolve_machine_metadata(None, machine)
     if not required:
         names = ["scons", "make", "cmake", "mke2fs"]
-        if metadata.qemu_binary:
+        if metadata.qemu_binary and not machine_has_optional_qemu(metadata):
             names.append(metadata.qemu_binary)
         if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
             # Custom DTS builds shell out to cpp/dtc; keep recording them even
@@ -91,8 +90,7 @@ def host_tools_record(machine=None, required=True):
         DoctorCheck("env-pkgs", str(env_packages.command), str(env_packages.command)),
         DoctorCheck("env-package-index", str(env_packages.index), str(env_packages.index)),
     ]
-    if metadata.qemu_binary:
-        checks.insert(1, _check_host_tool(metadata.qemu_binary))
+    checks.extend(_qemu_host_checks(metadata))
     if metadata.devicetree_source is not None and metadata.devicetree_source.suffix == ".dts":
         checks.extend((_check_host_tool("cpp"), _check_host_tool("dtc")))
     return host_tools_from_checks(checks)
@@ -117,6 +115,24 @@ def _check_python():
     if sys.version_info < (3, 10):
         raise SmartBuildError("CONFIG", f"Python 3.10 or newer is required, found {version}")
     return DoctorCheck("python", f"{sys.executable} ({version})", sys.executable)
+
+
+def _qemu_host_checks(metadata):
+    """QEMU checks for the selected machine.
+
+    A missing emulator is fatal only when QEMU is the board's real target.
+    For a physical board with optional emulation the emulator is an add-on, so
+    report it as an informational check instead of failing the environment.
+    """
+    from .domains.qemu import machine_has_optional_qemu
+
+    if not metadata.qemu_binary:
+        return []
+    if not machine_has_optional_qemu(metadata):
+        return [_check_host_tool(metadata.qemu_binary)]
+    path = shutil.which(metadata.qemu_binary)
+    detail = path or f"{metadata.qemu_binary} not found (optional emulation)"
+    return [DoctorCheck(f"{metadata.qemu_binary} (optional)", detail, path)]
 
 
 def _check_host_tool(name):
