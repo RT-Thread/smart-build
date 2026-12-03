@@ -9,5 +9,6 @@ kernel_defconfig: kernel_defconfig
 toolchain: riscv64-linux-musleabi
 qemu:
   binary: qemu-system-riscv64
+  role: native
   profile: virt-riscv64
   machine: virt
