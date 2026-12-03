@@ -23,6 +23,9 @@ accept their own `--machine` option after the subcommand.
 Checks host tools, QEMU, the RT-Thread BSP, the env sdk toolchain, and writable
 build locations needed by the selected machine.
 
+QEMU is checked only for machines that declare a QEMU profile. Physical boards
+such as `k230` omit that check.
+
 ## Toolchains
 
 ```sh
@@ -116,6 +119,18 @@ Common targets are:
 | `package:<name>` | One package and its resolved dependencies |
 | `qemu-script` | QEMU launch script |
 | `devicetree` | Configured custom DTB or QEMU-generated DTB |
+| `sdcard` | Flashable SD-card image for boards that declare an `sdcard_image` layout |
+
+For `k230`, `all` builds the common kernel and selected rootfs, verifies the
+board-owned SPL, U-Boot, environment, and OpenSBI inputs under
+`boards/k230/firmware/`, then packages them with the in-tree K230 image backend into
+`images/k230-sdcard.img` (plus `.img.gz`, `.sha256`, and
+`.manifest.txt`). No K230 SDK checkout, SDK script, or separate firmware download
+is required. The ext4 rootfs is placed in the first MBR partition,
+registered by RT-Thread as `sd0p0`, and mounted at `/`
+by the K230 kernel; see [Configuration](configuration.md). The board has no
+QEMU profile, so `qemu-script` and `qemu-smoke` are not supported for this
+machine.
 
 Before any build task starts, `build` analyzes the selected machine, toolchain,
 packages, and task graph. Interactive terminals show a live `plan:` progress
@@ -134,7 +149,16 @@ prints each task's domain, action, working directory, dependencies, inputs,
 outputs, cache policy, and log path. RT-Thread kernel compilation uses `scons --verbose` in this mode,
 exposing the complete compiler and linker commands. `--jobs` is currently
 honored by only part of the build pipeline. `--dry-run` uses placeholder tasks
-and must not be treated as an exact representation of a real task graph.
+and must not be treated as an exact representation of every real task graph.
+Package-target previews include resolved dependencies and backend task topology.
+
+An individual `app:<name>` or `package:<name>` target does not plan an unrelated
+kernel build. A package backend can still explicitly depend on RT-Thread source.
+An explicitly requested host-only package builds its host artifacts without an IPKG.
+Missing or ambiguous package dependencies fail during planning. Manifest host-tool
+collection is informational and does not require unrelated tools; `doctor` retains
+the full environment checks. See [compatibility](compatibility.md) for cache
+validation, restored result metadata, and checksum fields.
 
 Kernel builds include a `kernel:packages:update` task. It runs
 `~/.env/tools/scripts/pkgs --force-update` from the selected BSP before
@@ -183,6 +207,30 @@ tree, and `--append TEXT` to replace the kernel command line:
 commands write only to the selected machine's `images/` directory; their logs
 are under `build/<machine>/logs/`. `dtc` is required for DTS compilation or
 DTB decompilation, but not for automatic QEMU DTB execution.
+
+After building a RISC-V rootfs that includes `tmux`, `mc`, and `quickjs`, install the
+host-side `pexpect` dependency and run the external runtime checks:
+
+```sh
+python -m pip install pexpect
+python tests/qemu/package_smoke.py --machine qemu-virt-riscv64
+python tests/qemu/package_smoke.py --list
+python tests/qemu/package_smoke.py --package mc
+python tests/qemu/package_smoke.py --package busybox --package quickjs
+python tests/qemu/package_smoke.py --case mc/editor-save-and-reopen
+```
+
+The shared QEMU serial driver is in `tests/qemu/package_smoke.py`. Runtime
+cases live in `packages/<package>/tests/runtime.py` for `busybox`, `tmux`, `mc`,
+and `quickjs`; mc includes mcedit. `--package` and `--case` can be repeated.
+The checks verify command exit status, BusyBox shell/file/pipeline operations
+and mounts, tmux sessions/windows/pane I/O and detach, mc's file-manager screen,
+mcedit saving and reopening a file, and QuickJS expressions, JSON, BigInt,
+promises, modules, file I/O, and error exit status. They need
+`build/<machine>/images/rootfs.img` and the generated QEMU launcher. The
+complete console log is written to `build/<machine>/logs/package-smoke.log`
+by default; use `--log PATH` to choose another location. Each run boots a temporary
+copy of the rootfs and removes it after QEMU exits, leaving the built image unchanged.
 
 ## Cleaning
 
