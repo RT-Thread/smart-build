@@ -142,7 +142,7 @@ def test_kernel_failures_are_never_ignored_during_fault_probe(tmp_path, message,
 
 
 def test_expected_fault_history_does_not_fail_the_next_command(tmp_path):
-    import pexpect
+    pexpect = pytest.importorskip("pexpect")
     from types import SimpleNamespace
     from tui_runtime.core import Console
 

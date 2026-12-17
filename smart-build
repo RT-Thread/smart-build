@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
+"""Repository entry point for smart-build.
+
+The modules under ``src/`` use Python 3.10+ syntax, so an older interpreter
+fails with an unrelated ``SyntaxError``/``TypeError`` while importing them.
+Check the interpreter first and report a readable error instead.
+"""
+
 import sys
 from pathlib import Path
+
+REQUIRED_PYTHON = (3, 10)
+
+if sys.version_info < REQUIRED_PYTHON:
+    required = ".".join(str(part) for part in REQUIRED_PYTHON)
+    current = ".".join(str(part) for part in sys.version_info[:3])
+    sys.stderr.write(
+        "smart-build requires Python {} or newer, but this interpreter is "
+        "Python {}.\n"
+        "smart-build 需要 Python {} 或更高版本，当前解释器是 Python {}。\n"
+        "Install a newer Python and run this script with it, for example:\n"
+        "  python3.12 ./smart-build <command>\n".format(required, current, required, current)
+    )
+    raise SystemExit(1)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
