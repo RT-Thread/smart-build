@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import urllib.request
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +20,7 @@ from ..configure import (
 )
 from ..doctor import resolve_host_tool
 from ..arches import arch_for_target
+from ..downloads import download_file
 from ..errors import SmartBuildError
 from ..engine.atomic import write_json_atomic
 from ..scheduler import Scheduler
@@ -966,11 +966,7 @@ def _build_env(task_env, paths):
 
 
 def _download_file(url, destination):
-    try:
-        with urllib.request.urlopen(url) as response, Path(destination).open("wb") as handle:
-            shutil.copyfileobj(response, handle)
-    except OSError as exc:
-        raise SmartBuildError("SOURCE", f"failed to download busybox archive {url}: {exc}") from exc
+    download_file(url, destination, code="SOURCE", description="busybox archive")
 
 
 def _run_prepare_command(command, cwd, env):
