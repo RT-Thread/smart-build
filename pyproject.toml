@@ -9,6 +9,9 @@ description = "Build system for RT-Thread Smart"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6.0", "kconfiglib>=14.1.0"]
 
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
 [project.scripts]
 smart-build = "smart_build.cli:main"
 

@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 MACHINE_NAME = "k230"
 LEGACY_MACHINE_NAME = "k230d-canmv-atk-dnk230d"
 
+requires_rt_thread_sources = pytest.mark.skipif(
+    not (ROOT / "rt-thread").is_dir(),
+    reason="requires the local RT-Thread sources",
+)
+
 
 def test_k230_legacy_machine_name_uses_canonical_board_and_output_paths():
     assert canonical_machine_name(LEGACY_MACHINE_NAME) == MACHINE_NAME
@@ -61,15 +66,6 @@ def test_k230_board_metadata_is_physical_and_static_kernel():
     assert "CONFIG_RT_LWIP_NETIF_LOOPBACK=y" in kernel_defconfig
     assert "CONFIG_RT_LWIP_USING_LOOPBACK=y" in kernel_defconfig
     assert "CONFIG_LWIP_NETIF_LOOPBACK=1" in kernel_defconfig
-    loopback_source = (
-        ROOT / "rt-thread" / "components" / "net" / "lwip" / "port" / "ethernetif.c"
-    ).read_text(encoding="utf-8")
-    assert 'netif_find("lo0")' in loopback_source
-    assert "netdev_add(netif)" in loopback_source
-    assert 'netdev_get_by_name("lo")' in loopback_source
-    assert "INIT_APP_EXPORT(lwip_loopback_init);" in loopback_source
-    assert "sal_lwip_netdev_set_pf_info" in loopback_source
-    assert "RT_LWIP_USING_LOOPBACK" in loopback_source
     assert "CONFIG_RT_TICK_PER_SECOND=1000" in kernel_defconfig
     assert "CONFIG_CLOCK_TIMER_FREQ=25000000" in kernel_defconfig
     assert "CONFIG_RT_USING_MSH=y" in kernel_defconfig
@@ -77,6 +73,20 @@ def test_k230_board_metadata_is_physical_and_static_kernel():
     assert "CONFIG_FINSH_USING_MSH=y" in kernel_defconfig
     assert "# CONFIG_LWP_DEBUG_INIT is not set" in kernel_defconfig
     assert "CONFIG_RT_USING_LCD=y" not in kernel_defconfig
+
+
+@requires_rt_thread_sources
+def test_k230_lwip_loopback_port_initializes_the_loopback_netdev():
+    loopback_source = (
+        ROOT / "rt-thread" / "components" / "net" / "lwip" / "port" / "ethernetif.c"
+    ).read_text(encoding="utf-8")
+
+    assert 'netif_find("lo0")' in loopback_source
+    assert "netdev_add(netif)" in loopback_source
+    assert 'netdev_get_by_name("lo")' in loopback_source
+    assert "INIT_APP_EXPORT(lwip_loopback_init);" in loopback_source
+    assert "sal_lwip_netdev_set_pf_info" in loopback_source
+    assert "RT_LWIP_USING_LOOPBACK" in loopback_source
 
 
 def test_k230_default_rootfs_is_busybox_only():
@@ -105,6 +115,7 @@ def test_k230_kernel_overlay_mounts_ptyfs_for_terminal_multiplexers():
     assert "INIT_FS_EXPORT(mnt_procfs);" in source
 
 
+@requires_rt_thread_sources
 def test_k230_sal_accepts_protocol_specific_raw_sockets():
     sal_socket = ROOT / "rt-thread" / "components" / "net" / "sal" / "src" / "sal_socket.c"
     source = sal_socket.read_text(encoding="utf-8")
@@ -112,6 +123,7 @@ def test_k230_sal_accepts_protocol_specific_raw_sockets():
     assert "((type) == SOCK_RAW && VALID_PROTOCOL(protocol))" in source
 
 
+@requires_rt_thread_sources
 def test_k230_raw_socket_loopback_can_queue_request_and_reply():
     lwipopts = ROOT / "rt-thread" / "components" / "net" / "lwip" / "port" / "lwipopts.h"
     source = lwipopts.read_text(encoding="utf-8")
@@ -230,6 +242,7 @@ def test_qemu_sdcard_target_is_rejected():
         tasks_for_target("sdcard", machine, paths, resolve_real=False)
 
 
+@requires_rt_thread_sources
 def test_k230_uses_rt_thread_soc_memory_layout():
     source = ROOT / "rt-thread" / "bsp" / "k230"
     kconfig = (source / "Kconfig").read_text(encoding="utf-8")
@@ -243,6 +256,7 @@ def test_k230_uses_rt_thread_soc_memory_layout():
     assert "0x4600000" in text  # 70M MMZ
 
 
+@requires_rt_thread_sources
 def test_k230_rt_thread_bsp_mounts_selected_ext4_rootfs():
     source = ROOT / "rt-thread" / "bsp" / "k230"
     kconfig = (source / "Kconfig").read_text(encoding="utf-8")
