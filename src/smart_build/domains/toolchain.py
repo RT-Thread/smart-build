@@ -5,8 +5,6 @@ import json
 import shutil
 import tarfile
 import tempfile
-import urllib.error
-import urllib.request
 import warnings
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -14,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from ..cache import path_record
 from ..engine.fingerprints import input_record
 from ..config import DEFAULT_MACHINE, load_machine_config
+from ..downloads import download_file
 from ..errors import SmartBuildError
 from ..machines import Machine, ToolchainRelease, load_machine
 from ..paths import project_root
@@ -544,11 +543,7 @@ def _ensure_toolchain_archive(release, archive, downloader=None, output=None):
 
 
 def _download_file(url, destination):
-    try:
-        with urllib.request.urlopen(url) as response, Path(destination).open("wb") as output:
-            shutil.copyfileobj(response, output)
-    except (OSError, urllib.error.URLError) as exc:
-        raise SmartBuildError("TOOLCHAIN", f"failed to download toolchain {url}: {exc}") from exc
+    download_file(url, destination, code="TOOLCHAIN", description="toolchain")
 
 
 def _verify_toolchain_archive(path, expected_sha256):

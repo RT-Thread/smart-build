@@ -15,13 +15,13 @@ from urllib.parse import urlparse
 
 from ..cache import path_record
 from ..configure import restore_configuration_sync
+from ..downloads import download_timeout
 from ..errors import SmartBuildError
 from ..paths import validate_safe_name
 from ..engine.tasks import Task
 
 
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-LOCAL_PROXY_URL = "http://127.0.0.1:10808"
 
 
 @dataclass(frozen=True)
@@ -253,49 +253,43 @@ class _FileLock:
 def _download_archive(config, runner, task, log):
     config.archive.parent.mkdir(parents=True, exist_ok=True)
     temp_archive = config.archive.with_name(f".{config.archive.name}.download")
-    completed = None
-    for url in _download_urls(config.url):
-        if url != config.url:
-            log.write(f"retrying package source download from mirror: {url}\n")
-        completed = _download_archive_url(url, temp_archive, config.archive.parent, runner, log)
-        if completed.returncode == 0:
-            break
-    if completed is None or completed.returncode != 0:
+    try:
+        for url in _download_urls(config.url):
+            if url != config.url:
+                log.write(f"retrying package source download from mirror: {url}\n")
+            completed = _download_archive_url(url, temp_archive, config.archive.parent, runner, log)
+            if completed.returncode != 0:
+                continue
+            if not temp_archive.is_file():
+                raise SmartBuildError(
+                    "SOURCE",
+                    f"download did not create package source archive: {config.archive}",
+                )
+            _verify_archive_sha256(temp_archive, config.sha256)
+            temp_archive.replace(config.archive)
+            return
         raise SmartBuildError(
             "SOURCE",
             f"failed to download package source {config.url}; log={task.log_path}",
         )
-    if temp_archive.is_file():
-        _verify_archive_sha256(temp_archive, config.sha256)
-        temp_archive.replace(config.archive)
-    if not config.archive.is_file():
-        raise SmartBuildError(
-            "SOURCE",
-            f"download did not create package source archive: {config.archive}",
-        )
+    finally:
+        temp_archive.unlink(missing_ok=True)
 
 
 def _download_archive_url(url, temp_archive, cwd, runner, log):
+    env = os.environ.copy()
+    # curl only accepts lowercase http_proxy. Follow urllib's CGI safeguard.
+    if "HTTP_PROXY" in env and "REQUEST_METHOD" not in env:
+        env.setdefault("http_proxy", env["HTTP_PROXY"])
     command = _download_command(url, temp_archive, resume=True)
-    completed = runner(command, cwd=cwd, env=os.environ.copy())
+    completed = runner(command, cwd=cwd, env=env)
     _write_completed_command(log, command, cwd, completed)
     if completed.returncode != 0 and _download_resume_not_supported(completed):
         log.write("download resume is not supported by server; retrying from scratch\n")
         _remove_path(temp_archive)
         command = _download_command(url, temp_archive, resume=False)
-        completed = runner(command, cwd=cwd, env=os.environ.copy())
+        completed = runner(command, cwd=cwd, env=env)
         _write_completed_command(log, command, cwd, completed)
-    if completed.returncode != 0:
-        log.write(f"direct download failed; retrying with local proxy {LOCAL_PROXY_URL}\n")
-        command = _download_command(url, temp_archive, resume=True, proxy=LOCAL_PROXY_URL)
-        completed = runner(command, cwd=cwd, env=os.environ.copy())
-        _write_completed_command(log, command, cwd, completed)
-        if completed.returncode != 0 and _download_resume_not_supported(completed):
-            log.write("download resume is not supported by proxy path; retrying from scratch\n")
-            _remove_path(temp_archive)
-            command = _download_command(url, temp_archive, resume=False, proxy=LOCAL_PROXY_URL)
-            completed = runner(command, cwd=cwd, env=os.environ.copy())
-            _write_completed_command(log, command, cwd, completed)
     return completed
 
 
@@ -317,7 +311,8 @@ def _gnu_mirror_url(url):
     return "https://mirrors.kernel.org/gnu/" + parsed.path[len(prefix):]
 
 
-def _download_command(url, output, resume, proxy=None):
+def _download_command(url, output, resume):
+    timeout = str(download_timeout())
     command = [
         "curl",
         "--http1.1",
@@ -329,16 +324,16 @@ def _download_command(url, output, resume, proxy=None):
         "--retry-max-time",
         "40",
         "--connect-timeout",
-        "20",
+        timeout,
+        "--max-time",
+        "1800",
         "--speed-limit",
         "1024",
         "--speed-time",
-        "20",
+        timeout,
         "-L",
         "--fail",
     ]
-    if proxy:
-        command.extend(["--proxy", proxy])
     if resume:
         command.extend([
             "-C",
